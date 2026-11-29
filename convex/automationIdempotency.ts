@@ -18,7 +18,8 @@ type AutomationOperation =
   | "goals.update"
   | "goals.delete"
   | "operations.undo"
-  | "intake.calendarConfirm";
+  | "intake.calendarConfirm"
+  | "intake.gmailApprove";
 
 export interface IdempotentMutationResult<TResult> {
   result: TResult;
