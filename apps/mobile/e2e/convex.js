@@ -51,6 +51,7 @@ function query(name, args = {}) {
     case "automation:listCredentials":
     case "automation:listBootstrapTokens": return [];
     case "sync:getIntegrationStatus": return { integration: null, pendingReviewCount: 0 };
+    case "googleAccounts:list": return { accounts: [] };
     default: throw new Error(`Missing native fixture query: ${name}`);
   }
 }
