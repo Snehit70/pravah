@@ -18,6 +18,7 @@ import {
   isCancelledTask,
   isCompletedTask,
   isInboxTask,
+  isNativeTask,
   isTimelineTask,
   type LegacyTaskStatus,
   toCanonicalTaskShape,
@@ -48,12 +49,6 @@ type MoveTaskArgs = {
   targetDate: string;
   position?: number;
 };
-
-function isNativeTask(task: {
-  source?: "manual" | "ai-agent" | "gmail" | "gcal";
-}) {
-  return task.source !== "gmail" && task.source !== "gcal";
-}
 
 async function getOwnedTask(
   ctx: TaskCtx,
