@@ -93,7 +93,6 @@ import type { WidgetLinkTarget } from "./src/widget/widgetLinks";
 import { useWorkspaceState } from "./src/hooks/useWorkspaceState";
 import { useGoogleAuth } from "./src/hooks/useGoogleAuth";
 import { useNotificationsSettings } from "./src/hooks/useNotificationsSettings";
-import { useIntegrationsSettings } from "./src/hooks/useIntegrationsSettings";
 import { useMobileRelease } from "./src/hooks/useMobileRelease";
 import { useReminderSync } from "./src/hooks/useReminderSync";
 import { useReducedMotion } from "./src/hooks/useReducedMotion";
@@ -676,36 +675,6 @@ function MobileApp() {
     prefs,
     shouldSyncReminders,
   );
-
-  // ── Integrations ────────────────────────────────────────────────────
-
-  const {
-    isCalendarSyncing,
-    isGoogleToggleSaving,
-    isGmailToggleSaving,
-    googleSyncEnabled,
-    gmailSyncEnabled,
-    gmailSyncStatus,
-    calendarSyncHealth,
-    calendarErrorSummary,
-    canToggleGmailSync,
-    pendingGmailReviewCount,
-    syncSettingsBusy,
-    calendarAccountEmail,
-    gmailAccountEmail,
-    calendarLastError,
-    gmailLastError,
-    calendarLastRun,
-    gmailLastRun,
-    availableCalendars,
-    selectedCalendarIds,
-    isLoadingCalendars,
-    toggleCalendarSelected,
-    toggleGoogleCalendarSync,
-    toggleGmailSync,
-    runGoogleCalendarSync,
-    enableAndSyncGoogleCalendar,
-  } = useIntegrationsSettings({ isAuthenticated: Boolean(session), showToast });
 
   const handleSignOut = useCallback(async () => {
     setSelectedCompletedTask(null);
@@ -1627,23 +1596,6 @@ function MobileApp() {
         <Animated.View
           style={[styles.tabScreen, activeTab !== "timeline" && styles.tabHidden]}
         >
-          {/* Ambient, silent-when-healthy sync indicator. The timeline is the
-              surface calendar sync feeds, so a broken sync surfaces here where
-              it's actually missing events — not buried in Settings. */}
-          {calendarSyncHealth === "error" ? (
-            <Pressable
-              onPress={openSettingsModal}
-              style={({ pressed }) => [styles.syncBrokenBanner, pressed && { opacity: 0.6 }]}
-              accessibilityRole="button"
-              accessibilityLabel="Calendar sync paused after an error. Open settings to reconnect."
-            >
-              <View style={styles.statusInline}>
-                <AlertCircleIcon color={colors.error} size={18} />
-                <Text style={styles.syncBrokenText}>Calendar sync paused</Text>
-              </View>
-              <Text style={styles.syncBrokenAction}>Reconnect</Text>
-            </Pressable>
-          ) : null}
           <ScreenErrorBoundary screenName="Timeline">
             <TimelineScreen
               sections={shouldUseWorkspaceSnapshot ? displayTimelineSections : timelineSections}
@@ -1970,25 +1922,10 @@ function MobileApp() {
         visible={isSettingsModalOpen}
         isAuthenticated={Boolean(session)}
         accountEmail={session?.user.email}
-        calendarSyncEnabled={googleSyncEnabled}
-        gmailSyncEnabled={gmailSyncEnabled}
-        gmailSyncStatus={gmailSyncStatus}
-        calendarSyncHealth={calendarSyncHealth}
-        calendarErrorSummary={calendarErrorSummary}
-        canToggleGmailSync={canToggleGmailSync}
-        pendingGmailReviewCount={pendingGmailReviewCount}
         notificationPermissionState={notificationPermissionState}
         notificationsEnabled={notificationsEnabled}
-        isCalendarSyncing={isCalendarSyncing}
-        isGoogleToggleSaving={isGoogleToggleSaving}
-        isGmailToggleSaving={isGmailToggleSaving}
         isNotificationsBusy={isNotificationsBusy}
-        syncSettingsBusy={syncSettingsBusy}
         onClose={() => setIsSettingsModalOpen(false)}
-        onGoogleCalendarToggle={() => void toggleGoogleCalendarSync()}
-        onGoogleCalendarSync={() => void runGoogleCalendarSync()}
-        onEnableAndSyncGoogleCalendar={() => void enableAndSyncGoogleCalendar()}
-        onGmailToggle={() => void toggleGmailSync()}
         onRequestNotificationsAccess={() => void requestNotificationsAccess()}
         onSendTestNotification={() => void sendTestNotification()}
         onSignOut={() => void handleSignOut()}
@@ -1996,16 +1933,6 @@ function MobileApp() {
         onExportDiagnostics={() => void handleShareDiagnostics()}
         onWipeLocalData={handleWipeLocalData}
         showToast={showToast}
-        calendarAccountEmail={calendarAccountEmail}
-        gmailAccountEmail={gmailAccountEmail}
-        calendarLastRun={calendarLastRun}
-        gmailLastRun={gmailLastRun}
-        availableCalendars={availableCalendars}
-        selectedCalendarIds={selectedCalendarIds}
-        isLoadingCalendars={isLoadingCalendars}
-        onToggleCalendarSelected={toggleCalendarSelected}
-        calendarLastError={calendarLastError}
-        gmailLastError={gmailLastError}
       />
       <CompletedTaskSheet
         task={selectedCompletedTask}
@@ -2379,34 +2306,6 @@ const styles = createThemedStyles({
     marginTop: spacing.sm,
     paddingLeft: spacing.md,
   },
-  // Broken sync is persistent and actionable, but it lives above the task
-  // list every session — so it reads as a quiet status line (surface fill,
-  // hairline border) with error color reserved for the icon and action.
-  syncBrokenBanner: {
-    marginHorizontal: spacing.lg,
-    marginTop: spacing.sm,
-    marginBottom: spacing.xs,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    borderRadius: radii.md,
-    backgroundColor: colors.bgSurface,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: spacing.md,
-  },
-  syncBrokenText: {
-    color: colors.textSecondary,
-    ...typography.bodyMd,
-    flex: 1,
-  },
-  syncBrokenAction: {
-    color: colors.error,
-    ...typography.micro,
-  },
-
   // Shared
   pressed: {
     opacity: 0.8,

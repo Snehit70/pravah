@@ -74,3 +74,10 @@ export function toggleCalendar(
   const without = resolved.filter((id) => id !== calendar.id);
   return wasSelected ? without : [...without, calendar.id];
 }
+
+/** The sentence from a Convex server error, without its request metadata. */
+export function serverErrorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : "";
+  const match = /Uncaught Error: ([^\n]+)/.exec(message);
+  return match?.[1]?.trim() || fallback;
+}

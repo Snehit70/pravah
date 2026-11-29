@@ -95,3 +95,15 @@ export function toCanonicalTaskShape(task: Doc<"tasks">) {
     updatedAt: task.updatedAt,
   };
 }
+
+/** Rows written by the old Google sync (`status`/`scheduledDate` model) are
+ *  left alone by planning code. Imports through the preview flow use the
+ *  canonical shape (neither field set), so they behave like any other task. */
+export function isNativeTask(task: {
+  source?: "manual" | "ai-agent" | "gmail" | "gcal";
+  status?: unknown;
+  scheduledDate?: string;
+}): boolean {
+  const integration = task.source === "gmail" || task.source === "gcal";
+  return !(integration && (task.status !== undefined || task.scheduledDate !== undefined));
+}

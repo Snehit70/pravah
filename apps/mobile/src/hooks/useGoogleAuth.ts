@@ -44,7 +44,6 @@ export function useGoogleAuth({
       GoogleSignin.configure({
         webClientId: googleWebClientId,
         iosClientId: googleIosClientId,
-        scopes: ["https://www.googleapis.com/auth/calendar.readonly"],
         offlineAccess: true,
       });
       setIsGoogleSignInConfigured(true);
