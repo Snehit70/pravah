@@ -19,6 +19,7 @@ import {
   type GoogleCapability,
 } from "../lib/googleLink";
 import { calendarCount } from "../lib/calendarImport";
+import { describeScanResult, gmailAccountCount, scanArgs, scanLabel } from "../lib/gmailReview";
 import { CalendarImportSheet, type CalendarImportRequest } from "./CalendarImportSheet";
 import {
   AlertCircleIcon,
@@ -68,6 +69,9 @@ export function GoogleAccountsSection({ showToast }: Props) {
   const [expandedId, setExpandedId] = useState<Id<"googleAccounts"> | null>(null);
   const [importRequest, setImportRequest] = useState<CalendarImportRequest | null>(null);
   const importSeq = useRef(0);
+  const scanMail = useAction(api.gmailScan.scan);
+  const [scanning, setScanning] = useState(false);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
 
   const startLink = useCallback(
     async (capabilities: GoogleCapability[], accountId?: Id<"googleAccounts">) => {
@@ -91,6 +95,35 @@ export function GoogleAccountsSection({ showToast }: Props) {
   const accounts = data?.accounts ?? [];
   const calendars = calendarCount(accounts);
   const canImport = calendars > 0;
+
+  const mailAccounts = gmailAccountCount(accounts);
+  const lastScanAt = accounts.reduce<number | undefined>(
+    (latest, account) =>
+      account.lastGmailScanAt !== undefined && (latest === undefined || account.lastGmailScanAt > latest)
+        ? account.lastGmailScanAt
+        : latest,
+    undefined
+  );
+
+  // Settings is a full-screen modal, so the result shows under the button
+  // instead of in an app toast hidden behind it.
+  const startScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    setScanMessage(null);
+    haptic.selection();
+    try {
+      const result = await scanMail(scanArgs());
+      setScanMessage(describeScanResult(result));
+      if (result.added > 0) haptic.success();
+    } catch (error) {
+      mobileLogger.warn("gmail_scan_failed", { errorType: classifyError(error) });
+      setScanMessage(serverErrorMessage(error, "Could not scan mail. Try again."));
+      haptic.error();
+    } finally {
+      setScanning(false);
+    }
+  };
 
   const openImport = (range: CalendarImportRequest["range"]) => {
     importSeq.current += 1;
@@ -135,6 +168,32 @@ export function GoogleAccountsSection({ showToast }: Props) {
           >
             <Text style={styles.importButtonSecondaryText}>Next 7 days</Text>
           </Pressable>
+        </View>
+      ) : null}
+
+      {mailAccounts > 0 ? (
+        <View style={styles.scanBlock}>
+          <Pressable
+            onPress={() => void startScan()}
+            disabled={scanning}
+            accessibilityRole="button"
+            accessibilityLabel="Scan the last 7 days of mail for tasks"
+            style={({ pressed }) => [styles.scanButton, pressed && styles.pressed]}
+          >
+            {scanning ? (
+              <ActivityIndicator color={colors.textPrimary} size="small" />
+            ) : (
+              <MailIcon color={colors.textPrimary} size={16} strokeWidth={1.8} />
+            )}
+            <Text style={styles.importButtonSecondaryText}>
+              {scanning ? "Scanning mail…" : "Scan last 7 days of mail"}
+            </Text>
+          </Pressable>
+          {scanMessage || scanLabel(lastScanAt) ? (
+            <Text style={styles.scanMeta} accessibilityLiveRegion="polite">
+              {scanMessage ?? scanLabel(lastScanAt)}
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
@@ -747,6 +806,24 @@ const styles = createThemedStyles({
     borderRadius: radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderControl,
+  },
+  scanBlock: {
+    gap: spacing.xs,
+  },
+  scanButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    minHeight: 44,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderControl,
+  },
+  scanMeta: {
+    ...typography.micro,
+    color: colors.textMuted,
+    textAlign: "center",
   },
   importButtonSecondaryText: {
     ...typography.bodyMd,
