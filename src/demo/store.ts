@@ -258,6 +258,13 @@ function runQuery(name: string, args: any): unknown {
       ).length;
       return { integration, lastRun, pendingReviewCount };
     }
+    case "googleAccounts:list": {
+      // Demo mode never links a real Google account.
+      return {
+        accounts: [],
+        legacyIntegration: data.integrations.some((candidate) => candidate.provider === "google_calendar"),
+      };
+    }
     case "sync:listReviewQueue": {
       const status = args?.status as DemoReviewItem["status"] | undefined;
       const provider = args?.provider as DemoReviewItem["provider"] | undefined;
