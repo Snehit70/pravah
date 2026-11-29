@@ -203,6 +203,24 @@ describe("gmail scan", () => {
     expect((await t.run((ctx) => ctx.db.get(contract._id)))?.status).toBe("rejected");
   });
 
+  it("still undoes into review after the account was unlinked", async () => {
+    const t = convexTest(schema, modules);
+    const client = t.withIdentity({ tokenIdentifier: OWNER });
+    const accountId = await seedAccount(t, { sub: "sub-a", email: "me@example.com" });
+    stubGmail([mail("m1", "t1", "Report", "Can you send the report by Friday?")]);
+    await client.action(api.gmailScan.scan, SCAN);
+    const [row] = await pendingRows(t);
+    await t.run((ctx) => ctx.db.delete(accountId));
+
+    const { taskIds } = await client.mutation(api.intake.approveGmail, {
+      idempotencyKey: "approve-unlinked",
+      approve: [{ reviewId: row._id }],
+      reject: [],
+    });
+    await client.mutation(api.intake.undoImport, { taskIds });
+    expect((await t.run((ctx) => ctx.db.get(row._id)))?.status).toBe("pending");
+  });
+
   it("sends a row to the Inbox when approved without a date", async () => {
     const t = convexTest(schema, modules);
     const client = t.withIdentity({ tokenIdentifier: OWNER });

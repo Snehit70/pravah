@@ -52,8 +52,11 @@ export async function approveReviewRow(
   if (row.provider !== "gmail") return taskId;
   const rawAccountId = parsePayload(row.payloadJson).googleAccountId;
   const accountId = rawAccountId ? ctx.db.normalizeId("googleAccounts", rawAccountId) : null;
-  const account = accountId ? await ctx.db.get(accountId) : null;
-  if (!account || account.ownerTokenIdentifier !== owner) return taskId;
+  if (!accountId) return taskId;
+  // An account unlinked since the scan is gone, but its ledger rows outlive
+  // it; still record this one so Undo can put the mail back in review.
+  const account = await ctx.db.get(accountId);
+  if (account && account.ownerTokenIdentifier !== owner) return taskId;
 
   const decision = { decision: "imported" as const, taskId, decidedAt: now };
   const existing = await ctx.db
@@ -68,7 +71,7 @@ export async function approveReviewRow(
     await ctx.db.insert("importLedger", {
       ownerTokenIdentifier: owner,
       provider: "gmail",
-      googleAccountId: account._id,
+      googleAccountId: accountId,
       externalKey: row.externalId,
       ...decision,
     });

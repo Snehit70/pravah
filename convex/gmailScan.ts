@@ -18,6 +18,7 @@ import {
 
 const GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const FETCH_CONCURRENCY = 10;
+const MAX_EXPIRY_SCAN = 500;
 
 type AccountError = { accountId: Id<"googleAccounts">; email: string; kind: "reconnect" | "error" };
 export type ScanResult = { added: number; expired: number; accountErrors: AccountError[] };
@@ -127,10 +128,12 @@ export const storeCandidates = internalMutation({
     }
 
     let expired = 0;
+    // Oldest first, and bounded so a long backlog stays within one
+    // mutation's limits; later scans pick up the rest.
     const pending = await ctx.db
       .query("reviewQueue")
       .withIndex("by_owner_status", (q) => q.eq("ownerTokenIdentifier", args.owner).eq("status", "pending"))
-      .collect();
+      .take(MAX_EXPIRY_SCAN);
     for (const row of pending) {
       if (row.provider !== "gmail" || !row.deadline || row.deadline >= args.today) continue;
       await ctx.db.patch(row._id, {
@@ -207,11 +210,17 @@ export const scan = action({
           batch.forEach((thread, index) => {
             const message = messages[index];
             if (!message) return;
-            const candidate = candidateFromMessage(message, {
-              accountEmail: account.email,
-              timeZone: args.timeZone,
-              today: args.today,
-            });
+            let candidate: ReturnType<typeof candidateFromMessage> = null;
+            try {
+              candidate = candidateFromMessage(message, {
+                accountEmail: account.email,
+                timeZone: args.timeZone,
+                today: args.today,
+              });
+            } catch {
+              // One malformed message must not stop the rest of the scan.
+              failures += 1;
+            }
             if (!candidate) return;
             candidates.push({
               ...candidate,

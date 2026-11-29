@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   candidateFromMessage,
   cleanSubject,
+  decodeEntities,
   gmailExternalKey,
   isBulk,
   messageText,
@@ -111,6 +112,11 @@ describe("message text", () => {
     expect(
       stripHtml("<p>Hello&nbsp;there</p><style>x{}</style><blockquote>old by Friday</blockquote><div>Bye &amp; thanks</div>")
     ).toBe("Hello there\n\nBye & thanks\n");
+  });
+
+  it("decodes numeric entities and leaves out-of-range ones alone", () => {
+    expect(decodeEntities("&#65;&#x42;&amp;")).toBe("AB&");
+    expect(decodeEntities("bad &#x110000; and &#99999999999;")).toBe("bad &#x110000; and &#99999999999;");
   });
 
   it("prefers the plain-text part and falls back to HTML", () => {
