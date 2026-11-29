@@ -56,6 +56,8 @@ import {
   verifyWebhookSignature,
   type ProviderUploadResult,
 } from "./taskImageProvider";
+import { handleGoogleLinkCallback } from "./googleAccounts";
+import { GOOGLE_LINK_CALLBACK_PATH } from "./googleTokens";
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -1338,6 +1340,14 @@ http.route({
       headers: { "Content-Type": "application/json" },
     });
   }),
+});
+
+// GET /google/link/callback - Google OAuth redirect for linked import accounts.
+// The hashed `state` binds the request to the owner who started linking.
+http.route({
+  path: GOOGLE_LINK_CALLBACK_PATH,
+  method: "GET",
+  handler: httpAction(handleGoogleLinkCallback),
 });
 
 export default http;

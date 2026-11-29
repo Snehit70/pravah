@@ -460,6 +460,41 @@ export default defineSchema({
   })
     .index("by_provider", ["provider"])
     .index("by_owner_provider", ["ownerTokenIdentifier", "provider"]),
+  /** A Google account linked as an import source. Independent of the Google
+   *  account used to sign in to Pravah; an owner may link any number. */
+  googleAccounts: defineTable({
+    ownerTokenIdentifier: v.string(),
+    /** Stable Google account id (`sub` claim). */
+    googleSub: v.string(),
+    email: v.string(),
+    /** AES-GCM encrypted refresh token, `v1:<iv>:<ciphertext>`. Cleared when
+     *  Google rejects it so the account reads as needing reconnect. */
+    encRefreshToken: v.optional(v.string()),
+    grantedScopes: v.array(v.string()),
+    status: v.union(v.literal("active"), v.literal("needs_reconnect")),
+    /** Calendars to read for imports. Defaults to the primary calendar. */
+    calendarIds: v.array(v.string()),
+    lastCalendarImportAt: v.optional(v.number()),
+    lastGmailScanAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_owner", ["ownerTokenIdentifier"])
+    .index("by_owner_sub", ["ownerTokenIdentifier", "googleSub"]),
+  /** Single-use OAuth `state` for linking a Google account. The callback has
+   *  no Pravah session, so the hashed state is what binds it to an owner. */
+  googleLinkSessions: defineTable({
+    ownerTokenIdentifier: v.string(),
+    stateHash: v.string(),
+    codeVerifier: v.string(),
+    requestedScopes: v.array(v.string()),
+    returnTo: v.union(v.literal("mobile"), v.literal("web")),
+    expiresAt: v.number(),
+    usedAt: v.optional(v.number()),
+  })
+    .index("by_state_hash", ["stateHash"])
+    .index("by_owner", ["ownerTokenIdentifier"]),
   syncCursors: defineTable({
     provider: v.union(v.literal("google_calendar"), v.literal("gmail")),
     cursor: v.string(),

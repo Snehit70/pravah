@@ -23,6 +23,8 @@ import type * as goalProgress from "../goalProgress.js";
 import type * as goalProgressModel from "../goalProgressModel.js";
 import type * as goalSettleModel from "../goalSettleModel.js";
 import type * as goals from "../goals.js";
+import type * as googleAccounts from "../googleAccounts.js";
+import type * as googleTokens from "../googleTokens.js";
 import type * as http from "../http.js";
 import type * as httpContracts from "../httpContracts.js";
 import type * as httpResponses from "../httpResponses.js";
@@ -70,6 +72,8 @@ declare const fullApi: ApiFromModules<{
   goalProgressModel: typeof goalProgressModel;
   goalSettleModel: typeof goalSettleModel;
   goals: typeof goals;
+  googleAccounts: typeof googleAccounts;
+  googleTokens: typeof googleTokens;
   http: typeof http;
   httpContracts: typeof httpContracts;
   httpResponses: typeof httpResponses;
