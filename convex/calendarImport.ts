@@ -88,9 +88,11 @@ async function lookupCalendarKey(
   return { state: "new" };
 }
 
-function legacyKeysFor(externalKey: string): string[] {
+function legacyKeysFor(externalKey: string, account: Doc<"googleAccounts">): string[] {
   const parsed = parseCalendarExternalKey(externalKey);
-  return parsed ? legacyCalendarKeys(parsed.calendarId, parsed.eventId) : [];
+  if (!parsed) return [];
+  const primaryCalendar = parsed.calendarId.toLowerCase() === account.email.toLowerCase();
+  return legacyCalendarKeys(parsed.calendarId, parsed.eventId, primaryCalendar);
 }
 
 export const lookup = internalQuery({
@@ -114,7 +116,7 @@ export const lookup = internalQuery({
 
 export type PreviewRow = {
   key: string;
-  members: Array<{ googleAccountId: Id<"googleAccounts">; externalKey: string }>;
+  members: Array<{ googleAccountId: Id<"googleAccounts">; externalKey: string; externalUpdatedAt?: string }>;
   groupKey?: string;
   title: string;
   description?: string;
@@ -148,6 +150,7 @@ function toRow(group: CandidateGroup): PreviewRow {
     members: group.members.map((member) => ({
       googleAccountId: member.googleAccountId as Id<"googleAccounts">,
       externalKey: member.externalKey,
+      externalUpdatedAt: member.externalUpdatedAt,
     })),
     groupKey: rep.groupKey,
     title: rep.title,
@@ -200,7 +203,11 @@ async function listCalendarEvents(input: {
     events.push(...(payload.items ?? []));
     pageToken = payload.nextPageToken;
     pages += 1;
-  } while (pageToken && pages < MAX_EVENT_PAGES);
+    // A partial list would hide events from the preview without saying so.
+    if (pageToken && pages >= MAX_EVENT_PAGES) {
+      throw new Error("Too many calendar events in this window to preview");
+    }
+  } while (pageToken);
   return events;
 }
 
@@ -357,6 +364,7 @@ export const preview = action({
 const memberValidator = v.object({
   googleAccountId: v.id("googleAccounts"),
   externalKey: v.string(),
+  externalUpdatedAt: v.optional(v.string()),
 });
 
 type ConfirmResult = {
@@ -450,14 +458,18 @@ export const confirm = mutation({
         let skippedCount = 0;
 
         for (const item of args.items) {
-          for (const member of item.members) await requireMemberAccount(ctx, owner, accounts, member);
-          let alreadyImported = false;
+          const memberAccounts = [];
           for (const member of item.members) {
+            memberAccounts.push(await requireMemberAccount(ctx, owner, accounts, member));
+          }
+          let alreadyImported = false;
+          for (const [index, member] of item.members.entries()) {
+            const account = memberAccounts[index];
             const state = await lookupCalendarKey(
               ctx,
               owner,
               member.externalKey,
-              legacyKeysFor(member.externalKey)
+              legacyKeysFor(member.externalKey, account)
             );
             if (state.state === "imported") {
               alreadyImported = true;
@@ -484,7 +496,9 @@ export const confirm = mutation({
               decision: "imported" as const,
               taskId,
               groupKey: item.groupKey,
-              externalUpdatedAt: item.externalUpdatedAt,
+              // Each copy keeps its own timestamp so a later preview compares
+              // like with like when flagging changes.
+              externalUpdatedAt: member.externalUpdatedAt ?? item.externalUpdatedAt,
               decidedAt: now,
             };
             const [existing, ...extra] = await ledgerRows(ctx, owner, member.externalKey);

@@ -97,11 +97,13 @@ export function calendarExternalKey(googleSub: string, calendarId: string, event
 }
 
 /** Keys the old one-account sync wrote to `externalTaskMappings`: a bare event
- *  id for the primary calendar, `calendarId:eventId` otherwise. Both forms are
- *  checked for every account, since a shared event keeps its id across
- *  attendees. */
-export function legacyCalendarKeys(calendarId: string, eventId: string): string[] {
-  return [eventId, `${calendarId}:${eventId}`];
+ *  id for the primary calendar, `calendarId:eventId` otherwise. The bare id is
+ *  checked on every account's primary calendar, since a shared event keeps its
+ *  id across attendees, but never on a secondary calendar, where it could
+ *  match an unrelated event. */
+export function legacyCalendarKeys(calendarId: string, eventId: string, primaryCalendar: boolean): string[] {
+  const scoped = `${calendarId}:${eventId}`;
+  return primaryCalendar ? [eventId, scoped] : [scoped];
 }
 
 /** Splits `<sub>:<calendarId>:<eventId>`. Calendar ids contain no colons. */
@@ -233,7 +235,7 @@ export function mapCalendarEvent(event: GoogleCalendarEvent, context: MapContext
     primaryCalendar: context.primaryCalendar,
     eventId: event.id,
     externalKey: calendarExternalKey(context.googleSub, calendarId, event.id),
-    legacyKeys: legacyCalendarKeys(calendarId, event.id),
+    legacyKeys: legacyCalendarKeys(calendarId, event.id, context.primaryCalendar),
     groupKey: eventGroupKey(event),
     title,
     description: buildEventDescription(event),

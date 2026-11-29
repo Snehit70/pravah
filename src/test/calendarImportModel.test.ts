@@ -62,7 +62,7 @@ describe("mapCalendarEvent", () => {
       primaryCalendar: false,
     });
     expect(candidate.externalKey).toBe("sub-a:team@group.calendar.google.com:e1");
-    expect(candidate.legacyKeys).toEqual(["e1", "team@group.calendar.google.com:e1"]);
+    expect(candidate.legacyKeys).toEqual(["team@group.calendar.google.com:e1"]);
   });
 
   it("treats all-day end dates as exclusive", () => {

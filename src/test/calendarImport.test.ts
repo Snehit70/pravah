@@ -49,7 +49,10 @@ async function seedAccount(
 }
 
 /** Serves token refreshes and events per `<sub>/<calendarId>`. */
-function stubGoogle(events: Record<string, GoogleCalendarEvent[]>, options: { revokedSubs?: string[] } = {}) {
+function stubGoogle(
+  events: Record<string, GoogleCalendarEvent[]>,
+  options: { revokedSubs?: string[]; endlessSubs?: string[] } = {}
+) {
   const calls: string[] = [];
   vi.stubGlobal(
     "fetch",
@@ -69,7 +72,11 @@ function stubGoogle(events: Record<string, GoogleCalendarEvent[]>, options: { re
         const headers = new Headers(init?.headers);
         const sub = (headers.get("Authorization") ?? "").replace(/^Bearer access-/, "");
         const calendarId = decodeURIComponent(match[1]);
-        return new Response(JSON.stringify({ items: events[`${sub}/${calendarId}`] ?? [] }), { status: 200 });
+        const nextPageToken = options.endlessSubs?.includes(sub) ? "more" : undefined;
+        return new Response(
+          JSON.stringify({ items: events[`${sub}/${calendarId}`] ?? [], nextPageToken }),
+          { status: 200 }
+        );
       }
       throw new Error(`unexpected fetch ${url}`);
     })
@@ -119,7 +126,7 @@ async function confirmRows(
         googleAccountId: member.googleAccountId,
         externalKey: member.externalKey,
         groupKey: row.groupKey,
-        externalUpdatedAt: row.externalUpdatedAt,
+        externalUpdatedAt: member.externalUpdatedAt ?? row.externalUpdatedAt,
       }))
     ),
   });
@@ -350,6 +357,59 @@ describe("calendar import", () => {
     ]);
     expect(calls.filter((url) => url.includes("/calendar/v3/")).length).toBe(1);
     expect((await t.run((ctx) => ctx.db.get(revoked)))?.status).toBe("needs_reconnect");
+  });
+
+  it("does not flag a grouped meeting as changed when its copies differ in timestamp", async () => {
+    const t = convexTest(schema, modules);
+    const client = t.withIdentity({ tokenIdentifier: OWNER });
+    await seedAccount(t, { sub: "sub-a", email: "a@example.com" });
+    await seedAccount(t, { sub: "sub-b", email: "b@example.com" });
+    const meeting = { iCalUID: "review-uid" };
+    stubGoogle({
+      "sub-a/primary": [
+        event("review-a", 10, {
+          ...meeting,
+          updated: "2030-01-05T00:00:00.000Z",
+          attendees: [{ self: true, responseStatus: "accepted" }],
+        }),
+      ],
+      "sub-b/primary": [
+        event("review-b", 10, {
+          ...meeting,
+          updated: "2030-01-08T00:00:00.000Z",
+          attendees: [{ self: true, responseStatus: "declined" }],
+        }),
+      ],
+    });
+
+    const { rows } = await previewRows(client);
+    expect(rows).toHaveLength(1);
+    await confirmRows(client, rows, "grouped");
+
+    const ledger = await t.run((ctx) => ctx.db.query("importLedger").collect());
+    expect(Object.fromEntries(ledger.map((row) => [row.externalKey, row.externalUpdatedAt]))).toEqual({
+      "sub-a:a@example.com:review-a": "2030-01-05T00:00:00.000Z",
+      "sub-b:b@example.com:review-b": "2030-01-08T00:00:00.000Z",
+    });
+
+    const after = await previewRows(client);
+    expect(after.result.alreadyImported).toBe(1);
+    expect(after.result.changedSinceImport).toEqual([]);
+  });
+
+  it("reports an account whose window has more events than a preview can list", async () => {
+    const t = convexTest(schema, modules);
+    const client = t.withIdentity({ tokenIdentifier: OWNER });
+    await seedAccount(t, { sub: "sub-a", email: "a@example.com" });
+    await seedAccount(t, { sub: "sub-b", email: "b@example.com" });
+    stubGoogle(
+      { "sub-a/primary": [event("e1", 9)], "sub-b/primary": [event("busy", 10)] },
+      { endlessSubs: ["sub-b"] }
+    );
+
+    const { result, rows } = await previewRows(client);
+    expect(rows.map((row) => row.title)).toEqual(["Event e1"]);
+    expect(result.accountErrors.map((error) => [error.email, error.kind])).toEqual([["b@example.com", "error"]]);
   });
 
   it("rejects windows longer than a week", async () => {
