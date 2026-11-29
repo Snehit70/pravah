@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireTokenIdentifier } from "./authHelpers";
+import { isNativeTask } from "./taskLifecycle";
 
 type ReflowCtx = QueryCtx | MutationCtx;
 type TaskDoc = Doc<"tasks">;
@@ -145,10 +146,6 @@ function compareLane(a: { position: number; taskId: string }, b: { position: num
 
 function getPlanningDeadline(task: TaskDoc): string | undefined {
   return task.deadline ?? task.scheduledDate;
-}
-
-function isNativeTask(task: TaskDoc): boolean {
-  return task.source !== "gmail" && task.source !== "gcal";
 }
 
 function isActiveTask(task: TaskDoc): boolean {

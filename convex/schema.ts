@@ -495,6 +495,21 @@ export default defineSchema({
   })
     .index("by_state_hash", ["stateHash"])
     .index("by_owner", ["ownerTokenIdentifier"]),
+  /** What happened to each external item offered for import: imported into a
+   *  task, or dismissed in a preview. Dedupes later previews and confirms. */
+  importLedger: defineTable({
+    ownerTokenIdentifier: v.string(),
+    provider: v.union(v.literal("google_calendar"), v.literal("gmail")),
+    googleAccountId: v.id("googleAccounts"),
+    externalKey: v.string(),
+    groupKey: v.optional(v.string()),
+    decision: v.union(v.literal("imported"), v.literal("dismissed")),
+    taskId: v.optional(v.id("tasks")),
+    externalUpdatedAt: v.optional(v.string()),
+    decidedAt: v.number(),
+  })
+    .index("by_owner_provider_key", ["ownerTokenIdentifier", "provider", "externalKey"])
+    .index("by_owner_task", ["ownerTokenIdentifier", "taskId"]),
   syncCursors: defineTable({
     provider: v.union(v.literal("google_calendar"), v.literal("gmail")),
     cursor: v.string(),
