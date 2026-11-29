@@ -11,7 +11,6 @@ import {
   getKairoProviderLabel,
   getKairoSettings,
 } from "../../lib/kairoConfig";
-import { getGoogleTokens } from "../../lib/google/api";
 import {
   ACCENT_OPTIONS,
   applyAccent,
@@ -172,13 +171,14 @@ export function SettingsPage({
   const currentUser = useQuery(api.auth.getCurrentUser, {});
   const [appearance, setAppearance] = useAppearance();
   const [accent, setAccentState] = useState<WebAccent>(() => loadAccent());
-  const googleConnected = useMemo(() => {
-    // Cheap, reactive-enough for the rail: read the same token store the
-    // SyncSettingsSection uses.
-    const tokens = getGoogleTokens();
-    return Boolean(tokens && !tokens.expired);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-derive on category switch: localStorage has no subscription
-  }, [category]);
+  const googleAccounts = useQuery(api.googleAccounts.list, {})?.accounts ?? [];
+  const syncStatus: { label: string; tone: StatusTone } = googleAccounts.some(
+    (account) => account.status === "needs_reconnect"
+  )
+    ? { label: "Attention", tone: "warning" }
+    : googleAccounts.length > 0
+      ? { label: `${googleAccounts.length} linked`, tone: "success" }
+      : { label: "Off", tone: "idle" };
 
   const statuses: Record<SettingsCategory, { label: string; tone: StatusTone }> = {
     kairo: kairoStatus,
@@ -186,9 +186,7 @@ export function SettingsPage({
       activeCredentials > 0
         ? { label: `${activeCredentials} active`, tone: "success" }
         : { label: "Not issued", tone: "idle" },
-    sync: googleConnected
-      ? { label: "Connected", tone: "success" }
-      : { label: "Off", tone: "idle" },
+    sync: syncStatus,
     reminders: readStoredBoolean(NOTIFICATIONS_KEY)
       ? { label: "On", tone: "success" }
       : { label: "Off", tone: "idle" },

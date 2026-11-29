@@ -14,9 +14,13 @@ import {
   describeAccountActivity,
   isCalendarSelected,
   missingCapabilities,
+  serverErrorMessage,
   toggleCalendar,
   type GoogleCapability,
 } from "../lib/googleLink";
+import { calendarCount } from "../lib/calendarImport";
+import { describeScanResult, gmailAccountCount, scanArgs, scanLabel } from "../lib/gmailReview";
+import { CalendarImportSheet, type CalendarImportRequest } from "./CalendarImportSheet";
 import {
   AlertCircleIcon,
   CalendarIcon,
@@ -46,13 +50,6 @@ function CapabilityIcon({ capability, color }: { capability: GoogleCapability; c
   );
 }
 
-function errorMessage(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message : "";
-  // Convex prefixes server errors with request metadata; keep the sentence.
-  const match = /Uncaught Error: ([^\n]+)/.exec(message);
-  return match?.[1]?.trim() || fallback;
-}
-
 /**
  * Settings → Sync → Import from Google. Lists the Google accounts linked as
  * import sources (separate from the Pravah sign-in), links new ones through
@@ -70,6 +67,11 @@ export function GoogleAccountsSection({ showToast }: Props) {
   const [chosen, setChosen] = useState<GoogleCapability[]>(["calendar", "gmail"]);
   const [opening, setOpening] = useState(false);
   const [expandedId, setExpandedId] = useState<Id<"googleAccounts"> | null>(null);
+  const [importRequest, setImportRequest] = useState<CalendarImportRequest | null>(null);
+  const importSeq = useRef(0);
+  const scanMail = useAction(api.gmailScan.scan);
+  const [scanning, setScanning] = useState(false);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
 
   const startLink = useCallback(
     async (capabilities: GoogleCapability[], accountId?: Id<"googleAccounts">) => {
@@ -81,7 +83,7 @@ export function GoogleAccountsSection({ showToast }: Props) {
         setChooserOpen(false);
       } catch (error) {
         mobileLogger.warn("google_link_start_failed", { errorType: classifyError(error) });
-        showToast({ kind: "error", message: errorMessage(error, "Could not open Google. Try again.") });
+        showToast({ kind: "error", message: serverErrorMessage(error, "Could not open Google. Try again.") });
         haptic.error();
       } finally {
         setOpening(false);
@@ -91,6 +93,43 @@ export function GoogleAccountsSection({ showToast }: Props) {
   );
 
   const accounts = data?.accounts ?? [];
+  const calendars = calendarCount(accounts);
+  const canImport = calendars > 0;
+
+  const mailAccounts = gmailAccountCount(accounts);
+  const lastScanAt = accounts.reduce<number | undefined>(
+    (latest, account) =>
+      account.lastGmailScanAt !== undefined && (latest === undefined || account.lastGmailScanAt > latest)
+        ? account.lastGmailScanAt
+        : latest,
+    undefined
+  );
+
+  // Settings is a full-screen modal, so the result shows under the button
+  // instead of in an app toast hidden behind it.
+  const startScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    setScanMessage(null);
+    haptic.selection();
+    try {
+      const result = await scanMail(scanArgs());
+      setScanMessage(describeScanResult(result));
+      if (result.added > 0) haptic.success();
+    } catch (error) {
+      mobileLogger.warn("gmail_scan_failed", { errorType: classifyError(error) });
+      setScanMessage(serverErrorMessage(error, "Could not scan mail. Try again."));
+      haptic.error();
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const openImport = (range: CalendarImportRequest["range"]) => {
+    importSeq.current += 1;
+    haptic.selection();
+    setImportRequest({ id: importSeq.current, range });
+  };
 
   return (
     <View style={styles.card}>
@@ -107,6 +146,54 @@ export function GoogleAccountsSection({ showToast }: Props) {
       {data === undefined ? (
         <View style={styles.loadingRow}>
           <ActivityIndicator color={colors.textMuted} />
+        </View>
+      ) : null}
+
+      {canImport ? (
+        <View style={styles.importRow}>
+          <Pressable
+            onPress={() => openImport("today")}
+            accessibilityRole="button"
+            accessibilityLabel="Import today's events"
+            style={({ pressed }) => [styles.importButton, pressed && styles.pressed]}
+          >
+            <CalendarIcon color={colors.textInverse} size={16} strokeWidth={1.8} />
+            <Text style={styles.importButtonText}>Import today</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => openImport("week")}
+            accessibilityRole="button"
+            accessibilityLabel="Import the next 7 days of events"
+            style={({ pressed }) => [styles.importButtonSecondary, pressed && styles.pressed]}
+          >
+            <Text style={styles.importButtonSecondaryText}>Next 7 days</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {mailAccounts > 0 ? (
+        <View style={styles.scanBlock}>
+          <Pressable
+            onPress={() => void startScan()}
+            disabled={scanning}
+            accessibilityRole="button"
+            accessibilityLabel="Scan the last 7 days of mail for tasks"
+            style={({ pressed }) => [styles.scanButton, pressed && styles.pressed]}
+          >
+            {scanning ? (
+              <ActivityIndicator color={colors.textPrimary} size="small" />
+            ) : (
+              <MailIcon color={colors.textPrimary} size={16} strokeWidth={1.8} />
+            )}
+            <Text style={styles.importButtonSecondaryText}>
+              {scanning ? "Scanning mail…" : "Scan last 7 days of mail"}
+            </Text>
+          </Pressable>
+          {scanMessage || scanLabel(lastScanAt) ? (
+            <Text style={styles.scanMeta} accessibilityLiveRegion="polite">
+              {scanMessage ?? scanLabel(lastScanAt)}
+            </Text>
+          ) : null}
         </View>
       ) : null}
 
@@ -211,6 +298,17 @@ export function GoogleAccountsSection({ showToast }: Props) {
           </Text>
         </Pressable>
       )}
+
+      <CalendarImportSheet
+        request={importRequest}
+        calendarCount={calendars}
+        onClose={() => setImportRequest(null)}
+        onReconnect={(accountId) => {
+          const account = accounts.find((candidate) => candidate._id === accountId);
+          setImportRequest(null);
+          void startLink(account?.capabilities ?? ["calendar"], accountId);
+        }}
+      />
     </View>
   );
 }
@@ -417,7 +515,7 @@ function CalendarChecklist({
       await setCalendars({ accountId, calendarIds: next });
     } catch (error) {
       mobileLogger.warn("google_calendars_save_failed", { errorType: classifyError(error) });
-      showToast({ kind: "error", message: errorMessage(error, "Could not save calendars.") });
+      showToast({ kind: "error", message: serverErrorMessage(error, "Could not save calendars.") });
     } finally {
       if (seq === saveSeq.current) setPending(null);
     }
@@ -680,6 +778,57 @@ const styles = createThemedStyles({
     ...typography.bodyMd,
     fontFamily: "Geist_600SemiBold",
     color: colors.textSecondary,
+  },
+  importRow: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  importButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    minHeight: 44,
+    borderRadius: radii.lg,
+    backgroundColor: colors.textPrimary,
+  },
+  importButtonText: {
+    ...typography.bodyMd,
+    fontFamily: "Geist_600SemiBold",
+    color: colors.textInverse,
+  },
+  importButtonSecondary: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 44,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderControl,
+  },
+  scanBlock: {
+    gap: spacing.xs,
+  },
+  scanButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    minHeight: 44,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderControl,
+  },
+  scanMeta: {
+    ...typography.micro,
+    color: colors.textMuted,
+    textAlign: "center",
+  },
+  importButtonSecondaryText: {
+    ...typography.bodyMd,
+    fontFamily: "Geist_600SemiBold",
+    color: colors.textPrimary,
   },
   linkButton: {
     flexDirection: "row",

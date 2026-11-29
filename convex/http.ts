@@ -18,7 +18,6 @@ import {
   deleteGoalSchema,
   deleteTaskSchema,
   gmailCandidateSchema,
-  googleCalendarImportSchema,
   googleTokenExchangeSchema,
   moveTaskSchema,
   operationListSchema,
@@ -1191,39 +1190,18 @@ http.route({
   }),
 });
 
-// POST /sync/google-calendar/import - Trigger one-way import into Pravah
+// POST /sync/google-calendar/import - Retired. Imports now run from linked
+// Google accounts with a preview in the mobile app.
 http.route({
   path: "/sync/google-calendar/import",
   method: "POST",
-  handler: httpAction(async (ctx, request) => {
+  handler: httpAction(async (_ctx, request) => {
     const authError = requireLegacyAuth(request);
     if (authError) return authError;
-
-    const body = await request.json();
-    const validation = googleCalendarImportSchema.safeParse(body);
-    if (!validation.success) {
-      return new Response(JSON.stringify({
-        error: "Validation failed",
-        details: validation.error.issues,
-      }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    const data = validation.data;
-
-    const result = await ctx.runAction(api.syncActions.importGoogleCalendarAction, {
-      accessToken: data.accessToken,
-      tokenExpiresAt: data.tokenExpiresAt,
-      calendarId: data.calendarId,
-      calendarIds: data.calendarIds,
-      fullResync: data.fullResync,
-      timeMin: data.timeMin,
-      timeMax: data.timeMax,
-    });
-    return new Response(JSON.stringify(result), {
-      headers: { "Content-Type": "application/json" },
-    });
+    return new Response(
+      JSON.stringify({ error: "Google Calendar import moved to linked accounts in the Pravah app." }),
+      { status: 410, headers: { "Content-Type": "application/json" } }
+    );
   }),
 });
 
