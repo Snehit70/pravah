@@ -15,7 +15,8 @@ const OWNER = "owner-1";
 const SCAN = { today: "2030-01-10", timeZone: "Asia/Kolkata" };
 const SENT_AT = Date.parse("2030-01-10T10:00:00+05:30");
 
-type Harness = ReturnType<typeof convexTest<typeof schema>>;
+const makeHarness = () => convexTest(schema, modules);
+type Harness = ReturnType<typeof makeHarness>;
 
 async function seedAccount(
   t: Harness,
@@ -115,7 +116,7 @@ describe("gmail scan", () => {
   });
 
   it("reviews the newest message of each thread once", async () => {
-    const t = convexTest(schema, modules);
+    const t = makeHarness();
     const client = t.withIdentity({ tokenIdentifier: OWNER });
     const accountId = await seedAccount(t, { sub: "sub-a", email: "me@example.com" });
     const calls = stubGmail([
@@ -154,7 +155,7 @@ describe("gmail scan", () => {
   });
 
   it("approves into a canonical task, and undo puts the mail back in review", async () => {
-    const t = convexTest(schema, modules);
+    const t = makeHarness();
     const client = t.withIdentity({ tokenIdentifier: OWNER });
     await seedAccount(t, { sub: "sub-a", email: "me@example.com" });
     stubGmail([
@@ -204,7 +205,7 @@ describe("gmail scan", () => {
   });
 
   it("still undoes into review after the account was unlinked", async () => {
-    const t = convexTest(schema, modules);
+    const t = makeHarness();
     const client = t.withIdentity({ tokenIdentifier: OWNER });
     const accountId = await seedAccount(t, { sub: "sub-a", email: "me@example.com" });
     stubGmail([mail("m1", "t1", "Report", "Can you send the report by Friday?")]);
@@ -222,7 +223,7 @@ describe("gmail scan", () => {
   });
 
   it("sends a row to the Inbox when approved without a date", async () => {
-    const t = convexTest(schema, modules);
+    const t = makeHarness();
     const client = t.withIdentity({ tokenIdentifier: OWNER });
     await seedAccount(t, { sub: "sub-a", email: "me@example.com" });
     stubGmail([mail("m1", "t1", "Report", "Can you send the report by Friday?")]);
@@ -239,7 +240,7 @@ describe("gmail scan", () => {
   });
 
   it("expires pending mail whose date has passed", async () => {
-    const t = convexTest(schema, modules);
+    const t = makeHarness();
     const client = t.withIdentity({ tokenIdentifier: OWNER });
     await seedAccount(t, { sub: "sub-a", email: "me@example.com" });
     const staleId = await t.run((ctx) =>
@@ -278,7 +279,7 @@ describe("gmail scan", () => {
   });
 
   it("reports accounts that need reconnecting and skips Calendar-only accounts", async () => {
-    const t = convexTest(schema, modules);
+    const t = makeHarness();
     const client = t.withIdentity({ tokenIdentifier: OWNER });
     const stale = await seedAccount(t, { sub: "sub-a", email: "a@example.com", status: "needs_reconnect" });
     await seedAccount(t, { sub: "sub-b", email: "b@example.com", scopes: [GOOGLE_SCOPES.calendar] });
