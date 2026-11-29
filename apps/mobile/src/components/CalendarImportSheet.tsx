@@ -723,10 +723,14 @@ const styles = createThemedStyles({
     paddingHorizontal: spacing.sm,
     paddingVertical: 2,
     borderRadius: radii.md,
-    backgroundColor: colors.bgCardGlass,
+    backgroundColor: colors.bgSurface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
   },
   badgeText: {
-    ...typography.micro,
+    ...typography.bodyMd,
+    fontSize: 12,
+    lineHeight: 16,
     color: colors.textSecondary,
   },
   checkbox: {
