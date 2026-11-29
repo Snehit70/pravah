@@ -26,7 +26,7 @@ export function missingCapabilities(granted: readonly GoogleCapability[]): Googl
 }
 
 function relative(ts: number, now: number): string {
-  const minutes = Math.max(0, Math.round((now - ts) / 60_000));
+  const minutes = Math.max(0, Math.floor((now - ts) / 60_000));
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.round(minutes / 60);
