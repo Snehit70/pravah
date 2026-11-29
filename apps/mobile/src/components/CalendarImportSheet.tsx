@@ -33,6 +33,7 @@ import {
   setDeclinedSelected,
   splitConfirmArgs,
   toggleKey,
+  type ConfirmArgs,
   type ImportRange,
 } from "../lib/calendarImport";
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
@@ -77,6 +78,15 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openFooter, setOpenFooter] = useState<"changed" | "skipped" | null>(null);
+  const [confirmProgress, setConfirmProgress] = useState<{
+    batches: ConfirmArgs[];
+    results: ConfirmResult[];
+  } | null>(null);
+  const [undoProgress, setUndoProgress] = useState<{
+    remaining: Id<"tasks">[][];
+    removed: number;
+    kept: number;
+  } | null>(null);
 
   if (request && request !== shown) {
     setShown(request);
@@ -85,6 +95,8 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
     setBusy(false);
     setActionError(null);
     setOpenFooter(null);
+    setConfirmProgress(null);
+    setUndoProgress(null);
   }
 
   useEffect(() => {
@@ -116,19 +128,29 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
     if (phase.kind !== "ready" || busy) return;
     setBusy(true);
     setActionError(null);
+    // After a partial failure the remaining batches are resent unchanged, so
+    // each batch keeps the payload its idempotency key was first used with.
+    const progress = confirmProgress ?? {
+      batches: splitConfirmArgs(buildConfirmArgs(phase.preview, selected, phase.idempotencyKey)),
+      results: [],
+    };
+    const results = [...progress.results];
     try {
-      const args = buildConfirmArgs(phase.preview, selected, phase.idempotencyKey);
-      // Sequential, so a retry after a failed batch replays the ones before it.
-      const results: ConfirmResult[] = [];
-      for (const batch of splitConfirmArgs(args)) {
+      for (const batch of progress.batches.slice(results.length)) {
         results.push(await confirmImport(batch as FunctionArgs<typeof api.calendarImport.confirm>));
       }
-      const result = mergeConfirmResults(results);
+      setConfirmProgress(null);
       haptic.success();
-      setPhase({ kind: "done", preview: phase.preview, result });
+      setPhase({ kind: "done", preview: phase.preview, result: mergeConfirmResults(results) });
     } catch (error) {
       mobileLogger.warn("calendar_import_confirm_failed", { errorType: classifyError(error) });
-      setActionError(serverErrorMessage(error, "Could not add the tasks. Try again."));
+      const partial = results.length > 0;
+      setConfirmProgress(partial ? { batches: progress.batches, results } : null);
+      setActionError(
+        partial
+          ? "Some tasks were added. Try again to add the rest."
+          : serverErrorMessage(error, "Could not add the tasks. Try again.")
+      );
       haptic.error();
     } finally {
       setBusy(false);
@@ -139,17 +161,28 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
     if (phase.kind !== "done" || busy) return;
     setBusy(true);
     setActionError(null);
+    // Counts carry over a failed attempt, so the final message covers every
+    // batch, not only the ones in the last try.
+    const progress = undoProgress ?? {
+      remaining: chunk(phase.result.taskIds, CONFIRM_LIMITS.undo),
+      removed: 0,
+      kept: 0,
+    };
+    const remaining = [...progress.remaining];
+    let { removed, kept } = progress;
     try {
-      const undone = { removed: 0, kept: 0 };
-      for (const taskIds of chunk(phase.result.taskIds, CONFIRM_LIMITS.undo)) {
-        const part = await undoImport({ taskIds });
-        undone.removed += part.removed;
-        undone.kept += part.kept;
+      while (remaining.length > 0) {
+        const part = await undoImport({ taskIds: remaining[0] });
+        removed += part.removed;
+        kept += part.kept;
+        remaining.shift();
       }
+      setUndoProgress(null);
       haptic.success();
-      setPhase({ ...phase, undone });
+      setPhase({ ...phase, undone: { removed, kept } });
     } catch (error) {
       mobileLogger.warn("calendar_import_undo_failed", { errorType: classifyError(error) });
+      setUndoProgress({ remaining, removed, kept });
       setActionError(serverErrorMessage(error, "Could not undo. Try again."));
       haptic.error();
     } finally {
@@ -217,6 +250,9 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
               today={phase.today}
               selected={selected}
               onSelect={(next) => {
+                // Part of this selection is already imported; keep it fixed
+                // until the rest goes through.
+                if (confirmProgress) return;
                 haptic.selection();
                 setSelected(next);
               }}
