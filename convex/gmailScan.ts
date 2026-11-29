@@ -128,14 +128,21 @@ export const storeCandidates = internalMutation({
     }
 
     let expired = 0;
-    // Oldest first, and bounded so a long backlog stays within one
+    // Only pending Gmail rows dated before today (rows without a date sort
+    // below "" and are left out). Bounded so a long backlog stays within one
     // mutation's limits; later scans pick up the rest.
     const pending = await ctx.db
       .query("reviewQueue")
-      .withIndex("by_owner_status", (q) => q.eq("ownerTokenIdentifier", args.owner).eq("status", "pending"))
+      .withIndex("by_owner_provider_status_deadline", (q) =>
+        q
+          .eq("ownerTokenIdentifier", args.owner)
+          .eq("provider", "gmail")
+          .eq("status", "pending")
+          .gte("deadline", "")
+          .lt("deadline", args.today)
+      )
       .take(MAX_EXPIRY_SCAN);
     for (const row of pending) {
-      if (row.provider !== "gmail" || !row.deadline || row.deadline >= args.today) continue;
       await ctx.db.patch(row._id, {
         status: "rejected",
         rejectionReason: "expired",

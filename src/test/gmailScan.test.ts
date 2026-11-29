@@ -255,9 +255,22 @@ describe("gmail scan", () => {
         updatedAt: 1,
       })
     );
+    const undatedId = await t.run((ctx) =>
+      ctx.db.insert("reviewQueue", {
+        provider: "gmail",
+        sourceType: "gmail_candidate",
+        externalId: "gmail:sub-a:undated",
+        title: "Undated",
+        status: "pending",
+        ownerTokenIdentifier: OWNER,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    );
     stubGmail([]);
 
     expect(await client.action(api.gmailScan.scan, SCAN)).toEqual({ added: 0, expired: 1, accountErrors: [] });
+    expect((await t.run((ctx) => ctx.db.get(undatedId)))?.status).toBe("pending");
     expect(await t.run((ctx) => ctx.db.get(staleId))).toMatchObject({
       status: "rejected",
       rejectionReason: "expired",
