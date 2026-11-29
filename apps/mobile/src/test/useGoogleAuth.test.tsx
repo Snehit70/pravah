@@ -78,7 +78,6 @@ describe("useGoogleAuth configuration", () => {
     expect(googleSignin.configure).toHaveBeenCalledWith({
       webClientId: "web-client-id",
       iosClientId: "ios-client-id",
-      scopes: ["https://www.googleapis.com/auth/calendar.readonly"],
       offlineAccess: true,
     });
   });

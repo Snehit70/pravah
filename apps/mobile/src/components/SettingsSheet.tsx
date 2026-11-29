@@ -50,18 +50,14 @@ import { retryQueueStorage } from "../lib/retry-queue-storage";
 import { classifyError, mobileLogger } from "../lib/logger";
 import { haptic } from "../lib/haptic";
 import {
-  AlertCircleIcon,
   ArrowUpRightIcon,
-  CalendarIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   InboxTrayIcon,
   InfoCircleIcon,
-  MailIcon,
   RetryArrowIcon,
-  SyncLoopIcon,
 } from "./UiIcons";
 import GithubIconAsset from "../assets/icons/about-github.svg";
 import ReportIssueIconAsset from "../assets/icons/about-report-issue.svg";
@@ -153,12 +149,6 @@ import { WhatsNewPage } from "./WhatsNewSheet";
 import { GoogleAccountsSection } from "./GoogleAccountsSection";
 import { SnapWheelTimePicker } from "./SnapWheelTimePicker";
 import { SlidingSegmented, type SegmentedItem } from "./SlidingSegmented";
-import {
-  summarizeSyncError,
-  type GoogleCalendarOption,
-  type IntegrationLastRunSummary,
-  type SyncHealth,
-} from "../hooks/useIntegrationsSettings";
 import { useMobileRelease } from "../hooks/useMobileRelease";
 
 type QuietPickerKind = "morningDigest" | "quietStart" | "quietEnd";
@@ -167,25 +157,10 @@ type SettingsSheetProps = {
   visible: boolean;
   isAuthenticated: boolean;
   accountEmail?: string;
-  calendarSyncEnabled: boolean;
-  gmailSyncEnabled: boolean;
-  gmailSyncStatus: string;
-  calendarSyncHealth: SyncHealth;
-  calendarErrorSummary?: string;
-  canToggleGmailSync: boolean;
-  pendingGmailReviewCount: number;
   notificationPermissionState: NotificationPermissionState;
   notificationsEnabled: boolean;
-  isCalendarSyncing: boolean;
-  isGoogleToggleSaving: boolean;
-  isGmailToggleSaving: boolean;
   isNotificationsBusy: boolean;
-  syncSettingsBusy: boolean;
   onClose: () => void;
-  onGoogleCalendarToggle: () => void;
-  onGoogleCalendarSync: () => void;
-  onEnableAndSyncGoogleCalendar: () => void;
-  onGmailToggle: () => void;
   onRequestNotificationsAccess: () => void;
   onSendTestNotification: () => void;
   onSignOut: () => void;
@@ -193,16 +168,6 @@ type SettingsSheetProps = {
   onExportDiagnostics: () => void;
   onWipeLocalData: () => Promise<void> | void;
   showToast: (next: { kind: "error" | "info"; message: string }) => void;
-  calendarAccountEmail?: string;
-  gmailAccountEmail?: string;
-  calendarLastRun?: IntegrationLastRunSummary;
-  gmailLastRun?: IntegrationLastRunSummary;
-  availableCalendars: GoogleCalendarOption[];
-  selectedCalendarIds: string[];
-  isLoadingCalendars: boolean;
-  onToggleCalendarSelected: (id: string) => void;
-  calendarLastError?: string;
-  gmailLastError?: string;
 };
 
 const REMINDER_LEAD_TIME_OPTIONS = [5, 15, 30, 60] as const;
@@ -345,26 +310,6 @@ function formatShortDate(ts: number): string {
   return `${month} ${date.getDate()}`;
 }
 
-function describeLastRun(run: IntegrationLastRunSummary | undefined): string | null {
-  if (!run) return null;
-  const when = formatRelativeTime(run.finishedAt);
-  if (run.status === "running") return "Syncing now…";
-  if (run.status === "failed") return when ? `Last sync failed, ${when}` : "Last sync failed";
-  if (!when) return null;
-  const counts =
-    (run.importedCount ?? 0) + (run.updatedCount ?? 0) > 0
-      ? `, ${(run.importedCount ?? 0) + (run.updatedCount ?? 0)} items`
-      : "";
-  return `Last synced ${when}${counts}`;
-}
-
-function formatStatusLabel(value: string): string {
-  return value
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
-
 function getStatusTone(status: string): "success" | "warning" | "error" | "muted" {
   if (status === "connected" || status === "granted") return "success";
   if (status === "error" || status === "denied") return "error";
@@ -378,26 +323,7 @@ function notificationPermissionLabel(state: NotificationPermissionState): string
   return "Permission needed";
 }
 
-function syncHealthLabel(health: SyncHealth): string {
-  switch (health) {
-    case "healthy":
-      return "Connected";
-    case "error":
-      return "Needs retry";
-    case "paused":
-      return "Paused";
-    case "disconnected":
-      return "Off";
-  }
-}
-
 type SyncBadgeTone = "success" | "warning" | "error" | "muted";
-
-function syncHealthTone(health: SyncHealth): SyncBadgeTone {
-  if (health === "healthy") return "success";
-  if (health === "error") return "error";
-  return "muted";
-}
 
 function pickerTitle(kind: QuietPickerKind): string {
   if (kind === "morningDigest") return "Morning digest";
@@ -412,13 +338,6 @@ function pickerValue(
   if (kind === "morningDigest") return prefs.morningDigestTime;
   if (kind === "quietStart") return prefs.quietHoursStart;
   return prefs.quietHoursEnd;
-}
-
-function calendarActionLabel(health: SyncHealth, isSyncing: boolean): string {
-  if (isSyncing) return "Syncing…";
-  if (health === "error") return "Retry sync";
-  if (health === "paused" || health === "disconnected") return "Enable and sync";
-  return "Sync now";
 }
 
 function settingsStatusColor(tone: SettingsHomeStatusTone): string {
@@ -1567,296 +1486,12 @@ function CliCredentialsSection({
   );
 }
 
-type SyncSectionProps = {
-  calendarSyncEnabled: boolean;
-  calendarSyncHealth: SyncHealth;
-  calendarErrorSummary?: string;
-  calendarAccountEmail?: string;
-  calendarLastRun?: IntegrationLastRunSummary;
-  isGoogleToggleSaving: boolean;
-  availableCalendars: GoogleCalendarOption[];
-  selectedCalendarIds: string[];
-  isLoadingCalendars: boolean;
-  onToggleCalendarSelected: (id: string) => void;
-  syncSettingsBusy: boolean;
-  isCalendarSyncing: boolean;
-  onGoogleCalendarToggle: () => void;
-  onGoogleCalendarSync: () => void;
-  onEnableAndSyncGoogleCalendar: () => void;
-  gmailSyncEnabled: boolean;
-  gmailSyncStatus: string;
-  gmailAccountEmail?: string;
-  gmailLastRun?: IntegrationLastRunSummary;
-  pendingGmailReviewCount: number;
-  isGmailToggleSaving: boolean;
-  canToggleGmailSync: boolean;
-  onGmailToggle: () => void;
-  showToast: SettingsSheetProps["showToast"];
-  calendarLastError?: string;
-  gmailLastError?: string;
-  onCopy: (value: string, label: string) => Promise<void>;
-};
-
-function SyncSection({
-  calendarSyncEnabled,
-  calendarSyncHealth,
-  calendarErrorSummary,
-  calendarAccountEmail,
-  calendarLastRun,
-  isGoogleToggleSaving,
-  availableCalendars,
-  selectedCalendarIds,
-  isLoadingCalendars,
-  onToggleCalendarSelected,
-  syncSettingsBusy,
-  isCalendarSyncing,
-  onGoogleCalendarToggle,
-  onGoogleCalendarSync,
-  onEnableAndSyncGoogleCalendar,
-  gmailSyncEnabled,
-  gmailSyncStatus,
-  gmailAccountEmail,
-  gmailLastRun,
-  pendingGmailReviewCount,
-  isGmailToggleSaving,
-  canToggleGmailSync,
-  onGmailToggle,
-  showToast,
-  calendarLastError,
-  gmailLastError,
-  onCopy,
-}: SyncSectionProps) {
-  const calendarMetaLine = [
-    calendarAccountEmail?.toLowerCase(),
-    describeLastRun(calendarLastRun),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const gmailMetaLine = [gmailAccountEmail?.toLowerCase(), describeLastRun(gmailLastRun)]
-    .filter(Boolean)
-    .join(" · ");
-
+function SyncSection({ showToast }: { showToast: SettingsSheetProps["showToast"] }) {
   return (
     <View style={styles.screenBody}>
       <GoogleAccountsSection showToast={showToast} />
-
-      <View style={styles.summaryRow}>
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryKickerRow}>
-            <CalendarIcon color={colors.textMuted} size={13} strokeWidth={1.8} />
-            <Text style={styles.summaryKicker}>Calendar</Text>
-          </View>
-          <Text style={styles.summaryValue}>{syncHealthLabel(calendarSyncHealth)}</Text>
-          <Text style={styles.summaryMeta}>
-            {describeLastRun(calendarLastRun) ??
-              (calendarSyncEnabled ? "Timeline import on" : "Timeline import off")}
-          </Text>
-        </View>
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryKickerRow}>
-            <MailIcon color={colors.textMuted} size={13} strokeWidth={1.8} />
-            <Text style={styles.summaryKicker}>Gmail</Text>
-          </View>
-          <Text style={styles.summaryValue}>{formatStatusLabel(gmailSyncStatus)}</Text>
-          <Text style={styles.summaryMeta}>
-            {pendingGmailReviewCount > 0
-              ? `${pendingGmailReviewCount} awaiting review`
-              : gmailSyncEnabled
-                ? "Nothing to review"
-                : "Review capture off"}
-          </Text>
-        </View>
-      </View>
-
-      <View style={[styles.settingBlock, styles.sectionCard]}>
-        <View style={styles.settingRow}>
-          <View style={styles.syncIconWrap}>
-            <CalendarIcon color={colors.textSecondary} size={18} />
-          </View>
-          <View style={styles.settingCopy}>
-            <View style={styles.syncTitleRow}>
-              <Text style={styles.settingLabel}>Google Calendar</Text>
-              <SyncStatusBadge
-                label={syncHealthLabel(calendarSyncHealth)}
-                tone={syncHealthTone(calendarSyncHealth)}
-              />
-            </View>
-            <Text style={styles.settingHelp}>Pull events and deadlines into Pravah.</Text>
-            {calendarMetaLine ? (
-              <Text style={styles.settingMeta}>{calendarMetaLine}</Text>
-            ) : null}
-          </View>
-          <ThemedToggle
-            value={calendarSyncEnabled}
-            onValueChange={onGoogleCalendarToggle}
-            disabled={isGoogleToggleSaving}
-            accessibilityLabel="Google Calendar sync"
-          />
-        </View>
-        {calendarSyncHealth === "error" && calendarErrorSummary ? (
-          <View style={styles.syncErrorCallout}>
-            <AlertCircleIcon color={colors.error} size={16} />
-            <Text style={styles.syncErrorText}>{calendarErrorSummary}</Text>
-            <Pressable
-              onPress={() =>
-                void onCopy(calendarLastError ?? calendarErrorSummary, "Calendar error")
-              }
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Copy Google Calendar error"
-              style={({ pressed }) => [styles.copyChip, pressed && { opacity: 0.6 }]}
-            >
-              <CopyIcon color={colors.textPrimary} size={14} strokeWidth={1.8} />
-              <Text style={styles.copyChipText}>Copy</Text>
-            </Pressable>
-          </View>
-        ) : null}
-        {calendarSyncEnabled ? (
-          <View style={styles.calendarPickerBlock}>
-            <View style={styles.calendarPickerHeaderRow}>
-              <Text style={styles.settingMeta}>
-                Calendars
-                {availableCalendars.length > 0
-                  ? ` · ${selectedCalendarIds.length || availableCalendars.length}/${availableCalendars.length}`
-                  : ""}
-              </Text>
-              {isLoadingCalendars ? <Text style={styles.settingMeta}>Loading…</Text> : null}
-            </View>
-            {!isLoadingCalendars && availableCalendars.length === 0 ? (
-              <Text style={styles.settingMeta}>
-                Calendar list unavailable. All accessible calendars will be imported.
-              </Text>
-            ) : null}
-            {availableCalendars.map((calendar) => {
-              const checked =
-                selectedCalendarIds.length === 0 || selectedCalendarIds.includes(calendar.id);
-              return (
-                <Pressable
-                  key={calendar.id}
-                  onPress={() => onToggleCalendarSelected(calendar.id)}
-                  hitSlop={6}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked }}
-                  accessibilityLabel={`Sync ${calendar.summary}${calendar.primary ? ", primary" : ""}`}
-                  style={({ pressed }) => [
-                    styles.calendarPickerRow,
-                    pressed && { opacity: 0.6 },
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.calendarCheckbox,
-                      checked && styles.calendarCheckboxChecked,
-                    ]}
-                  >
-                    {checked ? <Text style={styles.calendarCheckmark}>✓</Text> : null}
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.settingLabel} numberOfLines={1}>
-                      {calendar.summary}
-                    </Text>
-                    {calendar.primary ? <Text style={styles.settingMeta}>Primary</Text> : null}
-                  </View>
-                </Pressable>
-              );
-            })}
-            {availableCalendars.length > 0 && selectedCalendarIds.length === 0 ? (
-              <Text style={styles.settingMeta}>
-                No calendars selected, sync will pull all of them.
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
-        <View style={styles.syncHintRow}>
-          <InfoCircleIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
-          <Text style={styles.syncHintText}>
-            One-way import — changes in Pravah don't write back to Google.
-          </Text>
-        </View>
-        <Pressable
-          onPress={
-            calendarSyncHealth === "healthy"
-              ? onGoogleCalendarSync
-              : onEnableAndSyncGoogleCalendar
-          }
-          disabled={syncSettingsBusy}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={`${calendarActionLabel(calendarSyncHealth, isCalendarSyncing)} Google Calendar`}
-          style={({ pressed }) => [
-            styles.syncActionButton,
-            pressed && { opacity: 0.7 },
-            syncSettingsBusy && styles.syncActionButtonDisabled,
-          ]}
-        >
-          <SyncLoopIcon
-            color={syncSettingsBusy ? colors.textDim : colors.textPrimary}
-            size={16}
-          />
-          <Text style={[styles.syncActionText, syncSettingsBusy && { color: colors.textDim }]}>
-            {calendarActionLabel(calendarSyncHealth, isCalendarSyncing)}
-          </Text>
-        </Pressable>
-      </View>
-
-      <View style={[styles.settingBlock, styles.sectionCard]}>
-        <View style={styles.settingRow}>
-          <View style={styles.syncIconWrap}>
-            <MailIcon color={colors.textSecondary} size={18} />
-          </View>
-          <View style={styles.settingCopy}>
-            <View style={styles.syncTitleRow}>
-              <Text style={styles.settingLabel}>Gmail</Text>
-              <SyncStatusBadge
-                label={formatStatusLabel(gmailSyncStatus)}
-                tone={getStatusTone(gmailSyncStatus)}
-              />
-            </View>
-            <Text style={styles.settingHelp}>Surface pending email follow-ups for review.</Text>
-            {gmailMetaLine ? <Text style={styles.settingMeta}>{gmailMetaLine}</Text> : null}
-          </View>
-          <ThemedToggle
-            value={gmailSyncEnabled}
-            onValueChange={onGmailToggle}
-            disabled={isGmailToggleSaving || !canToggleGmailSync}
-            accessibilityLabel="Gmail sync"
-          />
-        </View>
-        {pendingGmailReviewCount > 0 ? (
-          <View style={styles.syncHintRow}>
-            <InboxTrayIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
-            <Text style={styles.syncHintText}>
-              {pendingGmailReviewCount} captured{" "}
-              {pendingGmailReviewCount === 1 ? "item" : "items"} waiting for review
-            </Text>
-          </View>
-        ) : null}
-        {!canToggleGmailSync ? (
-          <View style={styles.syncHintRow}>
-            <InfoCircleIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
-            <Text style={styles.syncHintText}>
-              Connect Gmail on web before enabling mobile sync.
-            </Text>
-          </View>
-        ) : null}
-        {gmailLastError ? (
-          <View style={styles.syncErrorCallout}>
-            <AlertCircleIcon color={colors.error} size={16} />
-            <Text style={styles.syncErrorText}>{summarizeSyncError(gmailLastError)}</Text>
-            <Pressable
-              onPress={() => void onCopy(gmailLastError, "Gmail error")}
-              hitSlop={12}
-              accessibilityRole="button"
-              accessibilityLabel="Copy Gmail error"
-              style={({ pressed }) => [styles.copyChip, pressed && { opacity: 0.6 }]}
-            >
-              <CopyIcon color={colors.textPrimary} size={14} strokeWidth={1.8} />
-              <Text style={styles.copyChipText}>Copy</Text>
-            </Pressable>
-          </View>
-        ) : null}
-        <GmailReviewSection enabled={gmailSyncEnabled} showToast={showToast} />
-      </View>
+      {/* Mail captured by the old Gmail sync stays reviewable until it is cleared. */}
+      <GmailReviewSection enabled={false} showToast={showToast} />
     </View>
   );
 }
@@ -2690,29 +2325,6 @@ function renderDetailScreen(
       label: string,
     ) => Promise<void>;
     updatingCredentialId: Id<"automationCredentials"> | null;
-    calendarSyncEnabled: boolean;
-    calendarSyncHealth: SyncHealth;
-    calendarErrorSummary?: string;
-    calendarAccountEmail?: string;
-    calendarLastRun?: IntegrationLastRunSummary;
-    isGoogleToggleSaving: boolean;
-    availableCalendars: GoogleCalendarOption[];
-    selectedCalendarIds: string[];
-    isLoadingCalendars: boolean;
-    onToggleCalendarSelected: (id: string) => void;
-    syncSettingsBusy: boolean;
-    isCalendarSyncing: boolean;
-    onGoogleCalendarToggle: () => void;
-    onGoogleCalendarSync: () => void;
-    onEnableAndSyncGoogleCalendar: () => void;
-    gmailSyncEnabled: boolean;
-    gmailSyncStatus: string;
-    gmailAccountEmail?: string;
-    gmailLastRun?: IntegrationLastRunSummary;
-    pendingGmailReviewCount: number;
-    isGmailToggleSaving: boolean;
-    canToggleGmailSync: boolean;
-    onGmailToggle: () => void;
     showToast: SettingsSheetProps["showToast"];
     notificationPermissionState: NotificationPermissionState;
     notificationsEnabled: boolean;
@@ -2734,8 +2346,6 @@ function renderDetailScreen(
     onExportDiagnostics: () => void;
 
 
-    calendarLastError?: string;
-    gmailLastError?: string;
     isClearingRetryQueue: boolean;
     onClearRetryQueue: () => void;
     onExportTasks: () => void;
@@ -2782,7 +2392,7 @@ function renderDetailScreen(
         />
       );
     case "sync":
-      return <SyncSection {...props} />;
+      return <SyncSection showToast={props.showToast} />;
     case "reminders":
       return <RemindersSection {...props} />;
     case "interaction":
@@ -2819,25 +2429,10 @@ export function SettingsSheet({
   visible,
   isAuthenticated,
   accountEmail,
-  calendarSyncEnabled,
-  gmailSyncEnabled,
-  gmailSyncStatus,
-  calendarSyncHealth,
-  calendarErrorSummary,
-  canToggleGmailSync,
-  pendingGmailReviewCount,
   notificationPermissionState,
   notificationsEnabled,
-  isCalendarSyncing,
-  isGoogleToggleSaving,
-  isGmailToggleSaving,
   isNotificationsBusy,
-  syncSettingsBusy,
   onClose,
-  onGoogleCalendarToggle,
-  onGoogleCalendarSync,
-  onEnableAndSyncGoogleCalendar,
-  onGmailToggle,
   onRequestNotificationsAccess,
   onSendTestNotification,
   onSignOut,
@@ -2845,16 +2440,6 @@ export function SettingsSheet({
   onExportDiagnostics,
   onWipeLocalData,
   showToast,
-  calendarAccountEmail,
-  gmailAccountEmail,
-  calendarLastRun,
-  gmailLastRun,
-  availableCalendars,
-  selectedCalendarIds,
-  isLoadingCalendars,
-  onToggleCalendarSelected,
-  calendarLastError,
-  gmailLastError,
 }: SettingsSheetProps) {
   const insets = useSafeAreaInsets();
   const bottomInset = useKeyboardInset(insets.bottom);
@@ -2950,6 +2535,7 @@ export function SettingsSheet({
   const updateCredential = useMutation(api.automation.updateCredential);
   const deleteCredential = useMutation(api.automation.deleteCredential);
   const cancelBootstrapToken = useMutation(api.automation.cancelBootstrapToken);
+  const googleAccounts = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip")?.accounts ?? [];
   // Both automation queries require auth on the server; the sheet stays
   // mounted through the optimistic shell and sign-out, so they must skip
   // until the session is live or requireIdentity red-screens the app.
@@ -3349,14 +2935,11 @@ export function SettingsSheet({
       automationCredentials.length > 0
         ? { label: `${automationCredentials.length} active`, tone: "neutral" }
         : { label: "Not issued", tone: "neutral" },
-    sync:
-      calendarSyncHealth === "error" || Boolean(calendarLastError) || Boolean(gmailLastError)
-        ? { label: "Attention", tone: "warning" }
-        : isCalendarSyncing || isGoogleToggleSaving || isGmailToggleSaving
-          ? { label: "Syncing", tone: "neutral" }
-          : calendarSyncEnabled || gmailSyncEnabled
-            ? { label: "All synced", tone: "success" }
-            : { label: "Off", tone: "neutral" },
+    sync: googleAccounts.some((account) => account.status === "needs_reconnect")
+      ? { label: "Attention", tone: "warning" }
+      : googleAccounts.length > 0
+        ? { label: `${googleAccounts.length} linked`, tone: "neutral" }
+        : { label: "Off", tone: "neutral" },
     reminders: notificationsEnabled
       ? { label: "On", tone: "success" }
       : { label: "Off", tone: "neutral" },
@@ -3487,29 +3070,6 @@ export function SettingsSheet({
                 onRenameCredential: (credentialId, label) =>
                   handleRenameCredential(credentialId, label),
                 updatingCredentialId,
-                calendarSyncEnabled,
-                calendarSyncHealth,
-                calendarErrorSummary,
-                calendarAccountEmail,
-                calendarLastRun,
-                isGoogleToggleSaving,
-                availableCalendars,
-                selectedCalendarIds,
-                isLoadingCalendars,
-                onToggleCalendarSelected,
-                syncSettingsBusy,
-                isCalendarSyncing,
-                onGoogleCalendarToggle,
-                onGoogleCalendarSync,
-                onEnableAndSyncGoogleCalendar,
-                gmailSyncEnabled,
-                gmailSyncStatus,
-                gmailAccountEmail,
-                gmailLastRun,
-                pendingGmailReviewCount,
-                isGmailToggleSaving,
-                canToggleGmailSync,
-                onGmailToggle,
                 showToast,
                 notificationPermissionState,
                 notificationsEnabled,
@@ -3524,8 +3084,6 @@ export function SettingsSheet({
                 onMoveTab: handleMoveTab,
                 deviceId,
                 onExportDiagnostics,
-                calendarLastError,
-                gmailLastError,
                 isClearingRetryQueue,
                 onClearRetryQueue: () => void handleClearRetryQueue(),
                 onExportTasks,
@@ -3609,40 +3167,6 @@ const styles = createThemedStyles({
   },
   screenBody: {
     gap: spacing.md,
-  },
-  summaryRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
-  },
-  summaryCard: {
-    flex: 1,
-    minHeight: 88,
-    padding: spacing.md,
-    borderRadius: radii.lg,
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    gap: 3,
-  },
-  summaryKickerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  summaryKicker: {
-    ...typography.micro,
-    color: colors.textMuted,
-    textTransform: "uppercase",
-    letterSpacing: 0.6,
-  },
-  summaryValue: {
-    ...typography.title,
-    color: colors.textPrimary,
-  },
-  summaryMeta: {
-    ...typography.bodyMd,
-    color: colors.textMuted,
-    lineHeight: 18,
   },
   categoryPanel: {
     overflow: "hidden",
@@ -3759,40 +3283,6 @@ const styles = createThemedStyles({
   },
   inlineActionDisabled: {
     color: colors.textDim,
-  },
-  calendarPickerBlock: {
-    gap: spacing.sm,
-    marginTop: spacing.sm,
-  },
-  calendarPickerHeaderRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: spacing.sm,
-  },
-  calendarPickerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  calendarCheckbox: {
-    width: 22,
-    height: 22,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.borderControl,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.bgSurface,
-  },
-  calendarCheckboxChecked: {
-    backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
-  },
-  calendarCheckmark: {
-    ...typography.bodyMd,
-    color: colors.accent,
   },
   fieldLabel: {
     ...typography.micro,
@@ -3949,20 +3439,6 @@ const styles = createThemedStyles({
     gap: spacing.sm,
     flexWrap: "wrap",
   },
-  syncErrorCallout: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: spacing.sm,
-    padding: spacing.md,
-    borderRadius: radii.md,
-    backgroundColor: colors.errorMuted,
-  },
-  syncErrorText: {
-    ...typography.bodyMd,
-    color: colors.error,
-    flex: 1,
-    lineHeight: 18,
-  },
   syncHintRow: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -3976,40 +3452,8 @@ const styles = createThemedStyles({
     lineHeight: 18,
     marginTop: -2,
   },
-  syncActionButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    paddingVertical: 10,
-    borderRadius: radii.md,
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    marginTop: spacing.xs,
-  },
   syncActionButtonDisabled: {
     opacity: 0.6,
-  },
-  syncActionText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
-  },
-  copyChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.xs,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.md,
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-  },
-  copyChipText: {
-    ...typography.bodyMd,
-    color: colors.textPrimary,
   },
   issuedCard: {
     gap: spacing.md,
