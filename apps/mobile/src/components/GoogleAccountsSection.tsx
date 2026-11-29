@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from "react-native";
-import { useAction, useMutation, useQuery } from "convex/react";
+import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -61,7 +61,10 @@ function errorMessage(error: unknown, fallback: string): string {
  * own when the browser flow finishes.
  */
 export function GoogleAccountsSection({ showToast }: Props) {
-  const data = useQuery(api.googleAccounts.list, {});
+  // Skip while signed out so a session ending under an open Settings sheet
+  // does not throw from the query.
+  const { isAuthenticated } = useConvexAuth();
+  const data = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
   const createLinkUrl = useAction(api.googleAccounts.createLinkUrl);
   const [chooserOpen, setChooserOpen] = useState(false);
   const [chosen, setChosen] = useState<GoogleCapability[]>(["calendar", "gmail"]);
