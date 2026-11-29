@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
@@ -11,7 +11,6 @@ import { haptic } from "../lib/haptic";
 import { classifyError, mobileLogger } from "../lib/logger";
 import {
   capabilityLabel,
-  describeAccountActivity,
   isCalendarSelected,
   missingCapabilities,
   serverErrorMessage,
@@ -19,45 +18,62 @@ import {
   type GoogleCapability,
 } from "../lib/googleLink";
 import { calendarCount } from "../lib/calendarImport";
-import { describeScanResult, gmailAccountCount, scanArgs, scanLabel } from "../lib/gmailReview";
+import { describeScanResult, gmailAccountCount, lastRunLabel, scanArgs, scanLabel } from "../lib/gmailReview";
+import GoogleIconAsset from "../assets/icons/provider-google.svg";
 import { CalendarImportSheet, type CalendarImportRequest } from "./CalendarImportSheet";
 import {
-  AlertCircleIcon,
   CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
-  ChevronUpIcon,
+  ChevronRightIcon,
   InfoCircleIcon,
   MailIcon,
   PlusIcon,
+  UnlinkIcon,
 } from "./UiIcons";
 
 type ShowToast = (next: { kind: "error" | "info"; message: string }) => void;
 
 type Props = {
   showToast: ShowToast;
+  /** Rendered between the import card and the accounts card. */
+  review?: ReactNode;
 };
 
 type CalendarOption = { id: string; summary: string; primary: boolean; selected: boolean };
 
+type Account = FunctionReturnType<typeof api.googleAccounts.list>["accounts"][number];
+
 const CAPABILITIES: GoogleCapability[] = ["calendar", "gmail"];
 
-function CapabilityIcon({ capability, color }: { capability: GoogleCapability; color: string }) {
+function CapabilityIcon({ capability, color, size = 18 }: { capability: GoogleCapability; color: string; size?: number }) {
   return capability === "calendar" ? (
-    <CalendarIcon color={color} size={14} strokeWidth={1.8} />
+    <CalendarIcon color={color} size={size} strokeWidth={1.8} />
   ) : (
-    <MailIcon color={color} size={14} strokeWidth={1.8} />
+    <MailIcon color={color} size={size} strokeWidth={1.8} />
   );
 }
 
+function latest(accounts: Account[], pick: (account: Account) => number | undefined): number | undefined {
+  return accounts.reduce<number | undefined>((max, account) => {
+    const at = pick(account);
+    return at !== undefined && (max === undefined || at > max) ? at : max;
+  }, undefined);
+}
+
+function accessLabel(capabilities: readonly GoogleCapability[]): string {
+  const names = CAPABILITIES.filter((capability) => capabilities.includes(capability)).map(capabilityLabel);
+  return `${names.join(" and ")} · read only`;
+}
+
 /**
- * Settings → Sync → Import from Google. Lists the Google accounts linked as
- * import sources (separate from the Pravah sign-in), links new ones through
- * Google's consent page in the browser, and manages each account's calendars,
- * reconnect, and unlink. The list is a reactive query, so it updates on its
- * own when the browser flow finishes.
+ * Settings → Sync. Three cards in the settings card style: import actions
+ * (Calendar, Gmail), mail waiting for review (passed in as `review`), and the
+ * Google accounts linked as import sources (separate from the Pravah sign-in).
+ * Linking runs through Google's consent page in the browser; the account list
+ * is a reactive query, so it updates on its own when that flow finishes.
  */
-export function GoogleAccountsSection({ showToast }: Props) {
+export function GoogleAccountsSection({ showToast, review }: Props) {
   // Skip while signed out so a session ending under an open Settings sheet
   // does not throw from the query.
   const { isAuthenticated } = useConvexAuth();
@@ -94,18 +110,12 @@ export function GoogleAccountsSection({ showToast }: Props) {
 
   const accounts = data?.accounts ?? [];
   const calendars = calendarCount(accounts);
-  const canImport = calendars > 0;
-
+  const hasCalendar = accounts.some((account) => account.capabilities.includes("calendar"));
   const mailAccounts = gmailAccountCount(accounts);
-  const lastScanAt = accounts.reduce<number | undefined>(
-    (latest, account) =>
-      account.lastGmailScanAt !== undefined && (latest === undefined || account.lastGmailScanAt > latest)
-        ? account.lastGmailScanAt
-        : latest,
-    undefined
-  );
+  const lastImportAt = latest(accounts, (account) => account.lastCalendarImportAt);
+  const lastScanAt = latest(accounts, (account) => account.lastGmailScanAt);
 
-  // Settings is a full-screen modal, so the result shows under the button
+  // Settings is a full-screen modal, so the result shows in the Gmail row
   // instead of in an app toast hidden behind it.
   const startScan = async () => {
     if (scanning) return;
@@ -131,189 +141,283 @@ export function GoogleAccountsSection({ showToast }: Props) {
     setImportRequest({ id: importSeq.current, range });
   };
 
-  return (
-    <View style={styles.card}>
-      <View style={styles.headerRow}>
-        <View style={styles.headerCopy}>
-          <Text style={styles.title}>Import from Google</Text>
-          <Text style={styles.help}>
-            Link any Google account to import calendar events and mail as tasks. Pravah only
-            reads; nothing is written back.
-          </Text>
-        </View>
+  const openChooser = () => {
+    haptic.selection();
+    setChosen(["calendar", "gmail"]);
+    setChooserOpen(true);
+  };
+
+  const chooser = chooserOpen ? (
+    <LinkChooser
+      chosen={chosen}
+      opening={opening}
+      onToggle={(capability) =>
+        setChosen((current) =>
+          current.includes(capability) ? current.filter((c) => c !== capability) : [...current, capability]
+        )
+      }
+      onCancel={() => setChooserOpen(false)}
+      onContinue={() => void startLink(chosen)}
+    />
+  ) : null;
+
+  const importSheet = (
+    <CalendarImportSheet
+      request={importRequest}
+      calendarCount={calendars}
+      onClose={() => setImportRequest(null)}
+      onReconnect={(accountId) => {
+        const account = accounts.find((candidate) => candidate._id === accountId);
+        setImportRequest(null);
+        void startLink(account?.capabilities ?? ["calendar"], accountId);
+      }}
+    />
+  );
+
+  if (data === undefined) {
+    return (
+      <View style={styles.card}>
+        <ActivityIndicator color={colors.textMuted} style={styles.loading} />
       </View>
+    );
+  }
 
-      {data === undefined ? (
-        <View style={styles.loadingRow}>
-          <ActivityIndicator color={colors.textMuted} />
+  if (accounts.length === 0) {
+    return (
+      <>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={styles.iconWrap}>
+              <GoogleIconAsset width={18} height={18} />
+            </View>
+            <View style={styles.copy}>
+              <Text style={styles.label}>Import from Google</Text>
+              <Text style={styles.help}>
+                Bring in calendar events and mail that needs action. Pravah only reads; nothing is
+                written back.
+              </Text>
+            </View>
+          </View>
+          {data.legacyIntegration ? (
+            <View style={styles.hintRow}>
+              <InfoCircleIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
+              <Text style={styles.hintText}>
+                Tasks from the old Google sync stay where they are. Link an account to import again.
+              </Text>
+            </View>
+          ) : null}
+          {chooser ? (
+            <>
+              <View style={styles.divider} />
+              {chooser}
+            </>
+          ) : (
+            <Pressable
+              onPress={openChooser}
+              accessibilityRole="button"
+              accessibilityLabel="Continue with Google"
+              style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
+            >
+              <GoogleIconAsset width={16} height={16} />
+              <Text style={[styles.softButtonText, styles.strong]}>Continue with Google</Text>
+            </Pressable>
+          )}
         </View>
-      ) : null}
+        {review}
+        {importSheet}
+      </>
+    );
+  }
 
-      {canImport ? (
-        <View style={styles.importRow}>
-          <Pressable
-            onPress={() => openImport("today")}
-            accessibilityRole="button"
-            accessibilityLabel="Import today's events"
-            style={({ pressed }) => [styles.importButton, pressed && styles.pressed]}
-          >
-            <CalendarIcon color={colors.textInverse} size={16} strokeWidth={1.8} />
-            <Text style={styles.importButtonText}>Import today</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => openImport("week")}
-            accessibilityRole="button"
-            accessibilityLabel="Import the next 7 days of events"
-            style={({ pressed }) => [styles.importButtonSecondary, pressed && styles.pressed]}
-          >
-            <Text style={styles.importButtonSecondaryText}>Next 7 days</Text>
-          </Pressable>
-        </View>
-      ) : null}
+  const calendarHelp = !accounts.some((account) => account.capabilities.includes("calendar") && account.status === "active")
+    ? "Reconnect your account to import events"
+    : calendars === 0
+      ? "Choose calendars under your account below"
+      : (lastRunLabel("Imported", lastImportAt) ?? "Events you pick become tasks");
+  const gmailHelp = scanMessage ?? scanLabel(lastScanAt) ?? "Finds mail with a deadline or a request";
 
-      {mailAccounts > 0 ? (
-        <View style={styles.scanBlock}>
-          <Pressable
-            onPress={() => void startScan()}
-            disabled={scanning}
-            accessibilityRole="button"
-            accessibilityLabel="Scan the last 7 days of mail for tasks"
-            style={({ pressed }) => [styles.scanButton, pressed && styles.pressed]}
-          >
-            {scanning ? (
-              <ActivityIndicator color={colors.textPrimary} size="small" />
-            ) : (
-              <MailIcon color={colors.textPrimary} size={16} strokeWidth={1.8} />
-            )}
-            <Text style={styles.importButtonSecondaryText}>
-              {scanning ? "Scanning mail…" : "Scan last 7 days of mail"}
-            </Text>
-          </Pressable>
-          {scanMessage || scanLabel(lastScanAt) ? (
-            <Text style={styles.scanMeta} accessibilityLiveRegion="polite">
-              {scanMessage ?? scanLabel(lastScanAt)}
-            </Text>
+  return (
+    <>
+      {hasCalendar || mailAccounts > 0 ? (
+        <View style={styles.card}>
+          {hasCalendar ? (
+            <View style={styles.block}>
+              <View style={styles.row}>
+                <View style={styles.iconWrap}>
+                  <CalendarIcon color={colors.textSecondary} size={18} strokeWidth={1.8} />
+                </View>
+                <View style={styles.copy}>
+                  <Text style={styles.label}>Calendar</Text>
+                  <Text style={styles.help}>{calendarHelp}</Text>
+                </View>
+              </View>
+              {calendars > 0 ? (
+                <View style={styles.actionRow}>
+                  <Pressable
+                    onPress={() => openImport("today")}
+                    accessibilityRole="button"
+                    accessibilityLabel="Import today's events"
+                    style={({ pressed }) => [styles.solidButton, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.solidButtonText}>Today</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => openImport("week")}
+                    accessibilityRole="button"
+                    accessibilityLabel="Import the next 7 days of events"
+                    style={({ pressed }) => [styles.softButton, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.softButtonText}>Next 7 days</Text>
+                  </Pressable>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {hasCalendar && mailAccounts > 0 ? <View style={styles.divider} /> : null}
+
+          {mailAccounts > 0 ? (
+            <View style={styles.block}>
+              <View style={styles.row}>
+                <View style={styles.iconWrap}>
+                  <MailIcon color={colors.textSecondary} size={18} strokeWidth={1.8} />
+                </View>
+                <View style={styles.copy}>
+                  <Text style={styles.label}>Gmail</Text>
+                  <Text style={styles.help} accessibilityLiveRegion="polite">
+                    {gmailHelp}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.actionRow}>
+                <Pressable
+                  onPress={() => void startScan()}
+                  disabled={scanning}
+                  accessibilityRole="button"
+                  accessibilityLabel="Scan the last 7 days of mail for tasks"
+                  style={({ pressed }) => [styles.softButton, pressed && styles.pressed, scanning && styles.disabled]}
+                >
+                  {scanning ? (
+                    <ActivityIndicator color={colors.textPrimary} size="small" style={styles.buttonSpinner} />
+                  ) : (
+                    <MailIcon color={colors.textPrimary} size={15} strokeWidth={1.8} />
+                  )}
+                  <Text style={styles.softButtonText}>{scanning ? "Scanning…" : "Scan last 7 days"}</Text>
+                </Pressable>
+              </View>
+            </View>
           ) : null}
         </View>
       ) : null}
 
-      {data?.legacyIntegration && accounts.length === 0 ? (
-        <View style={styles.hintRow}>
-          <InfoCircleIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
-          <Text style={styles.hintText}>
-            Tasks from the old Google sync stay where they are. Link an account to import again.
-          </Text>
-        </View>
-      ) : null}
+      {review}
 
-      {accounts.map((account) => (
-        <AccountRow
-          key={account._id}
-          account={account}
-          expanded={expandedId === account._id}
-          onToggleExpanded={() =>
-            setExpandedId((current) => (current === account._id ? null : account._id))
-          }
-          onReconnect={(capabilities) => void startLink(capabilities, account._id)}
-          linkBusy={opening}
-          showToast={showToast}
-        />
-      ))}
-
-      {chooserOpen ? (
-        <View style={styles.chooser}>
-          <Text style={styles.chooserLabel}>What should Pravah read from this account?</Text>
-          {CAPABILITIES.map((capability) => {
-            const checked = chosen.includes(capability);
-            return (
-              <Pressable
-                key={capability}
-                onPress={() =>
-                  setChosen((current) =>
-                    checked ? current.filter((c) => c !== capability) : [...current, capability]
-                  )
-                }
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked }}
-                accessibilityLabel={capabilityLabel(capability)}
-                style={({ pressed }) => [styles.checkRow, pressed && styles.pressed]}
-              >
-                <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
-                  {checked ? <CheckIcon color={colors.textInverse} size={14} /> : null}
-                </View>
-                <View style={styles.checkCopy}>
-                  <Text style={styles.label}>{capabilityLabel(capability)}</Text>
-                  <Text style={styles.meta}>
-                    {capability === "calendar"
-                      ? "Events you choose to import, today or the next 7 days"
-                      : "Mail with deadlines or requests, for you to review"}
-                  </Text>
-                </View>
-              </Pressable>
-            );
-          })}
-          <Text style={styles.meta}>
-            Google will say Pravah isn't verified. That's expected for this app; choose Continue.
-          </Text>
-          <View style={styles.buttonRow}>
-            <Pressable
-              onPress={() => setChooserOpen(false)}
-              accessibilityRole="button"
-              style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.secondaryButtonText}>Cancel</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => void startLink(chosen)}
-              disabled={opening || chosen.length === 0}
-              accessibilityRole="button"
-              accessibilityLabel="Continue to Google"
-              style={({ pressed }) => [
-                styles.primaryButton,
-                (opening || chosen.length === 0) && styles.disabled,
-                pressed && styles.pressed,
-              ]}
-            >
-              {opening ? (
-                <ActivityIndicator color={colors.textInverse} />
-              ) : (
-                <Text style={styles.primaryButtonText}>Continue to Google</Text>
-              )}
-            </Pressable>
+      <View style={styles.card}>
+        {accounts.map((account, index) => (
+          <View key={account._id} style={styles.block}>
+            {index > 0 ? <View style={styles.divider} /> : null}
+            <AccountRow
+              account={account}
+              expanded={expandedId === account._id}
+              onToggleExpanded={() =>
+                setExpandedId((current) => (current === account._id ? null : account._id))
+              }
+              onReconnect={(capabilities) => void startLink(capabilities, account._id)}
+              linkBusy={opening}
+              showToast={showToast}
+            />
           </View>
-        </View>
-      ) : (
-        <Pressable
-          onPress={() => {
-            setChosen(["calendar", "gmail"]);
-            setChooserOpen(true);
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Link Google account"
-          style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}
-        >
-          <PlusIcon color={colors.textPrimary} size={16} />
-          <Text style={styles.linkButtonText}>
-            {accounts.length === 0 ? "Link Google account" : "Link another account"}
-          </Text>
-        </Pressable>
-      )}
+        ))}
+        <View style={styles.divider} />
+        {chooser ?? (
+          <Pressable
+            onPress={openChooser}
+            accessibilityRole="button"
+            accessibilityLabel="Link another Google account"
+            style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
+          >
+            <PlusIcon color={colors.textPrimary} size={15} />
+            <Text style={styles.softButtonText}>Link another account</Text>
+          </Pressable>
+        )}
+      </View>
 
-      <CalendarImportSheet
-        request={importRequest}
-        calendarCount={calendars}
-        onClose={() => setImportRequest(null)}
-        onReconnect={(accountId) => {
-          const account = accounts.find((candidate) => candidate._id === accountId);
-          setImportRequest(null);
-          void startLink(account?.capabilities ?? ["calendar"], accountId);
-        }}
-      />
-    </View>
+      {importSheet}
+    </>
   );
 }
 
-type Account = FunctionReturnType<typeof api.googleAccounts.list>["accounts"][number];
+function LinkChooser({
+  chosen,
+  opening,
+  onToggle,
+  onCancel,
+  onContinue,
+}: {
+  chosen: GoogleCapability[];
+  opening: boolean;
+  onToggle: (capability: GoogleCapability) => void;
+  onCancel: () => void;
+  onContinue: () => void;
+}) {
+  const blocked = opening || chosen.length === 0;
+  return (
+    <View style={styles.block}>
+      <Text style={styles.label}>What should Pravah read?</Text>
+      {CAPABILITIES.map((capability) => {
+        const checked = chosen.includes(capability);
+        return (
+          <Pressable
+            key={capability}
+            onPress={() => onToggle(capability)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked }}
+            accessibilityLabel={capabilityLabel(capability)}
+            style={({ pressed }) => [styles.checkRow, pressed && styles.pressed]}
+          >
+            <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
+              {checked ? <CheckIcon color={colors.textInverse} size={14} /> : null}
+            </View>
+            <View style={styles.copy}>
+              <Text style={styles.checkLabel}>{capabilityLabel(capability)}</Text>
+              <Text style={styles.help}>
+                {capability === "calendar"
+                  ? "Events you choose to import, today or the next 7 days"
+                  : "Mail with deadlines or requests, for you to review"}
+              </Text>
+            </View>
+          </Pressable>
+        );
+      })}
+      <Text style={styles.help}>
+        Google will say Pravah isn't verified. That's expected for this app; choose Continue.
+      </Text>
+      <View style={styles.actionRow}>
+        <Pressable
+          onPress={onCancel}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.softButton, pressed && styles.pressed]}
+        >
+          <Text style={styles.softButtonText}>Cancel</Text>
+        </Pressable>
+        <Pressable
+          onPress={onContinue}
+          disabled={blocked}
+          accessibilityRole="button"
+          accessibilityLabel="Continue with Google"
+          style={({ pressed }) => [styles.softButton, blocked && styles.disabled, pressed && styles.pressed]}
+        >
+          {opening ? (
+            <ActivityIndicator color={colors.textPrimary} size="small" style={styles.buttonSpinner} />
+          ) : (
+            <GoogleIconAsset width={16} height={16} />
+          )}
+          <Text style={[styles.softButtonText, styles.strong]}>Continue with Google</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
 
 function AccountRow({
   account,
@@ -334,51 +438,43 @@ function AccountRow({
   const missing = missingCapabilities(account.capabilities);
 
   return (
-    <View style={[styles.accountCard, needsReconnect && styles.accountCardWarning]}>
+    <View style={styles.block}>
       <Pressable
         onPress={onToggleExpanded}
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         accessibilityLabel={`${account.email}, ${expanded ? "hide" : "show"} options`}
-        style={({ pressed }) => [styles.accountRow, pressed && styles.pressed]}
+        style={({ pressed }) => [styles.row, styles.rowCentered, pressed && styles.pressed]}
       >
-        <View style={styles.accountCopy}>
+        <View style={styles.iconWrap}>
+          <GoogleIconAsset width={18} height={18} />
+        </View>
+        <View style={styles.copy}>
           <Text style={styles.label} numberOfLines={1}>
             {account.email}
           </Text>
-          <View style={styles.chipRow}>
-            {account.capabilities.map((capability) => (
-              <View key={capability} style={styles.chip}>
-                <CapabilityIcon capability={capability} color={colors.textSecondary} />
-                <Text style={styles.chipText}>{capabilityLabel(capability)}</Text>
-              </View>
-            ))}
-          </View>
-          <Text style={styles.meta}>
-            {needsReconnect ? "Google access expired" : describeAccountActivity(account)}
+          <Text style={[styles.help, needsReconnect && styles.warningText]} numberOfLines={1}>
+            {needsReconnect ? "Google access expired" : accessLabel(account.capabilities)}
           </Text>
         </View>
         {expanded ? (
-          <ChevronUpIcon color={colors.textMuted} size={18} />
-        ) : (
           <ChevronDownIcon color={colors.textMuted} size={18} />
+        ) : (
+          <ChevronRightIcon color={colors.textMuted} size={18} />
         )}
       </Pressable>
 
       {needsReconnect ? (
-        <View style={styles.warningRow}>
-          <AlertCircleIcon color={colors.warning} size={16} />
-          <Text style={styles.warningText}>Reconnect to keep importing from this account.</Text>
-          <Pressable
-            onPress={() => onReconnect(account.capabilities)}
-            disabled={linkBusy}
-            accessibilityRole="button"
-            accessibilityLabel={`Reconnect ${account.email}`}
-            style={({ pressed }) => [styles.smallButton, pressed && styles.pressed]}
-          >
-            <Text style={styles.smallButtonText}>Reconnect</Text>
-          </Pressable>
-        </View>
+        <Pressable
+          onPress={() => onReconnect(account.capabilities)}
+          disabled={linkBusy}
+          accessibilityRole="button"
+          accessibilityLabel={`Reconnect ${account.email}`}
+          style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
+        >
+          <GoogleIconAsset width={16} height={16} />
+          <Text style={[styles.softButtonText, styles.strong]}>Reconnect</Text>
+        </Pressable>
       ) : null}
 
       {expanded ? (
@@ -436,37 +532,36 @@ function AccountDetail({
   return (
     <View style={styles.detail}>
       {canReadCalendar ? (
-        <CalendarChecklist
-          accountId={account._id}
-          selectedIds={account.calendarIds}
-          showToast={showToast}
-        />
+        <CalendarChecklist accountId={account._id} selectedIds={account.calendarIds} showToast={showToast} />
       ) : null}
-      {missing.map((capability) => (
+      <View style={styles.actionRow}>
+        {missing.map((capability) => (
+          <Pressable
+            key={capability}
+            onPress={() => onAddAccess(capability)}
+            disabled={linkBusy}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.softButton, pressed && styles.pressed, linkBusy && styles.disabled]}
+          >
+            <CapabilityIcon capability={capability} color={colors.textPrimary} size={15} />
+            <Text style={styles.softButtonText}>Add {capabilityLabel(capability)}</Text>
+          </Pressable>
+        ))}
         <Pressable
-          key={capability}
-          onPress={() => onAddAccess(capability)}
-          disabled={linkBusy}
+          onPress={() => void handleUnlink()}
+          disabled={unlinking}
           accessibilityRole="button"
-          style={({ pressed }) => [styles.detailAction, pressed && styles.pressed]}
+          accessibilityLabel={`Unlink ${account.email}`}
+          style={({ pressed }) => [styles.softButton, pressed && styles.pressed, unlinking && styles.disabled]}
         >
-          <CapabilityIcon capability={capability} color={colors.textPrimary} />
-          <Text style={styles.detailActionText}>Add {capabilityLabel(capability)} access</Text>
+          {unlinking ? (
+            <ActivityIndicator color={colors.error} size="small" style={styles.buttonSpinner} />
+          ) : (
+            <UnlinkIcon color={colors.error} size={15} />
+          )}
+          <Text style={[styles.softButtonText, styles.dangerText]}>Unlink</Text>
         </Pressable>
-      ))}
-      <Pressable
-        onPress={() => void handleUnlink()}
-        disabled={unlinking}
-        accessibilityRole="button"
-        accessibilityLabel={`Unlink ${account.email}`}
-        style={({ pressed }) => [styles.detailAction, pressed && styles.pressed]}
-      >
-        {unlinking ? (
-          <ActivityIndicator color={colors.error} />
-        ) : (
-          <Text style={[styles.detailActionText, { color: colors.error }]}>Unlink account</Text>
-        )}
-      </Pressable>
+      </View>
     </View>
   );
 }
@@ -522,20 +617,20 @@ function CalendarChecklist({
   };
 
   if (loadFailed) {
-    return <Text style={styles.meta}>Could not load this account's calendars.</Text>;
+    return <Text style={styles.help}>Could not load this account's calendars.</Text>;
   }
   if (calendars === null) {
     return (
       <View style={styles.loadingRow}>
-        <ActivityIndicator color={colors.textMuted} />
-        <Text style={styles.meta}>Loading calendars…</Text>
+        <ActivityIndicator color={colors.textMuted} size="small" />
+        <Text style={styles.help}>Loading calendars…</Text>
       </View>
     );
   }
 
   return (
     <View style={styles.calendarList}>
-      <Text style={styles.sectionLabel}>Calendars to import from</Text>
+      <Text style={styles.detailTitle}>Calendars to import</Text>
       {calendars.map((calendar) => {
         const checked = isCalendarSelected(selection, calendar);
         return (
@@ -550,22 +645,24 @@ function CalendarChecklist({
             <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
               {checked ? <CheckIcon color={colors.textInverse} size={14} /> : null}
             </View>
-            <View style={styles.checkCopy}>
-              <Text style={styles.label} numberOfLines={1}>
+            <View style={styles.copy}>
+              <Text style={styles.checkLabel} numberOfLines={1}>
                 {calendar.summary}
               </Text>
-              {calendar.primary ? <Text style={styles.meta}>Primary</Text> : null}
+              {calendar.primary ? <Text style={styles.help}>Primary</Text> : null}
             </View>
           </Pressable>
         );
       })}
       {selection.length === 0 ? (
-        <Text style={styles.meta}>No calendars selected. Calendar import skips this account.</Text>
+        <Text style={styles.help}>No calendars selected. Calendar import skips this account.</Text>
       ) : null}
     </View>
   );
 }
 
+// Mirrors SettingsSheet's sectionCard, settingRow, syncIconWrap, softButton
+// and sectionDivider so Sync reads like the other settings pages.
 const styles = createThemedStyles({
   card: {
     backgroundColor: colors.bgCard,
@@ -573,19 +670,44 @@ const styles = createThemedStyles({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
     padding: spacing.lg,
-    gap: spacing.md,
+    gap: spacing.sm,
   },
-  headerRow: {
+  block: {
+    gap: spacing.sm,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: colors.bgInput,
+    marginHorizontal: -spacing.lg,
+    marginVertical: spacing.xs,
+  },
+  loading: {
+    marginVertical: spacing.sm,
+  },
+  row: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: spacing.md,
   },
-  headerCopy: {
+  rowCentered: {
+    alignItems: "center",
+  },
+  iconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.bgSurface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+  },
+  copy: {
     flex: 1,
     gap: 4,
   },
-  title: {
-    ...typography.bodyLg,
+  label: {
+    ...typography.bodyMd,
     color: colors.textPrimary,
     fontFamily: "Geist_600SemiBold",
   },
@@ -594,11 +716,8 @@ const styles = createThemedStyles({
     color: colors.textMuted,
     lineHeight: 18,
   },
-  loadingRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingVertical: spacing.xs,
+  warningText: {
+    color: colors.warning,
   },
   hintRow: {
     flexDirection: "row",
@@ -612,101 +731,72 @@ const styles = createThemedStyles({
     lineHeight: 18,
     marginTop: -2,
   },
-  accountCard: {
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.bgSurface,
-    overflow: "hidden",
-  },
-  accountCardWarning: {
-    borderColor: colors.warning,
-  },
-  accountRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-    padding: spacing.md,
-    minHeight: 56,
-  },
-  accountCopy: {
-    flex: 1,
-    gap: 6,
-  },
-  label: {
-    ...typography.bodyMd,
-    color: colors.textPrimary,
-    fontFamily: "Geist_600SemiBold",
-  },
-  meta: {
-    ...typography.bodyMd,
-    color: colors.textMuted,
-    lineHeight: 18,
-  },
-  sectionLabel: {
-    ...typography.micro,
-    color: colors.textMuted,
-  },
-  chipRow: {
+  actionRow: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: spacing.xs,
-  },
-  chip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 3,
-    borderRadius: radii.md,
-    backgroundColor: colors.bgCardGlass,
-  },
-  chipText: {
-    ...typography.micro,
-    color: colors.textSecondary,
-  },
-  warningRow: {
-    flexDirection: "row",
+    justifyContent: "flex-end",
     alignItems: "center",
     gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingBottom: spacing.md,
   },
-  warningText: {
-    ...typography.bodyMd,
-    color: colors.warning,
-    flex: 1,
-    lineHeight: 18,
-  },
-  smallButton: {
-    minHeight: 36,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderControl,
+  softButton: {
+    flexDirection: "row",
+    alignItems: "center",
     justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+    backgroundColor: colors.bgSurface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
-  smallButtonText: {
+  endButton: {
+    alignSelf: "flex-end",
+  },
+  softButtonText: {
+    ...typography.bodyMd,
+    color: colors.textPrimary,
+  },
+  strong: {
+    fontFamily: "Geist_600SemiBold",
+  },
+  dangerText: {
+    color: colors.error,
+  },
+  solidButton: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.textPrimary,
+    backgroundColor: colors.textPrimary,
+  },
+  solidButtonText: {
     ...typography.bodyMd,
     fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
+    color: colors.textInverse,
+  },
+  buttonSpinner: {
+    height: 16,
+    width: 16,
+    transform: [{ scale: 0.75 }],
   },
   detail: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.borderSubtle,
-    padding: spacing.md,
+    marginLeft: 36 + spacing.md,
     gap: spacing.sm,
   },
-  detailAction: {
+  detailTitle: {
+    ...typography.bodyMd,
+    color: colors.textSecondary,
+    fontFamily: "Geist_500Medium",
+  },
+  loadingRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
-    minHeight: 44,
-  },
-  detailActionText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
+    paddingVertical: spacing.xs,
   },
   calendarList: {
     gap: 2,
@@ -717,6 +807,10 @@ const styles = createThemedStyles({
     gap: spacing.md,
     minHeight: 44,
     paddingVertical: spacing.xs,
+  },
+  checkLabel: {
+    ...typography.bodyMd,
+    color: colors.textPrimary,
   },
   checkbox: {
     width: 22,
@@ -731,119 +825,6 @@ const styles = createThemedStyles({
   checkboxChecked: {
     backgroundColor: colors.textPrimary,
     borderColor: colors.textPrimary,
-  },
-  checkCopy: {
-    flex: 1,
-    gap: 2,
-  },
-  chooser: {
-    gap: spacing.sm,
-    padding: spacing.md,
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.bgSurface,
-  },
-  chooserLabel: {
-    ...typography.bodyMd,
-    color: colors.textSecondary,
-  },
-  buttonRow: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
-    gap: spacing.sm,
-    marginTop: spacing.xs,
-  },
-  primaryButton: {
-    minHeight: 44,
-    paddingHorizontal: spacing.lg,
-    borderRadius: radii.lg,
-    backgroundColor: colors.textPrimary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  primaryButtonText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textInverse,
-  },
-  secondaryButton: {
-    minHeight: 44,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.lg,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  secondaryButtonText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textSecondary,
-  },
-  importRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
-  },
-  importButton: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    minHeight: 44,
-    borderRadius: radii.lg,
-    backgroundColor: colors.textPrimary,
-  },
-  importButtonText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textInverse,
-  },
-  importButtonSecondary: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 44,
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderControl,
-  },
-  scanBlock: {
-    gap: spacing.xs,
-  },
-  scanButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    minHeight: 44,
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderControl,
-  },
-  scanMeta: {
-    ...typography.micro,
-    color: colors.textMuted,
-    textAlign: "center",
-  },
-  importButtonSecondaryText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
-  },
-  linkButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    minHeight: 44,
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderControl,
-  },
-  linkButtonText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
   },
   disabled: {
     opacity: 0.5,

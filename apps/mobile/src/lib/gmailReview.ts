@@ -161,11 +161,16 @@ export function describeApproveResult(result: { timelineCount: number; inboxCoun
 }
 
 export function scanLabel(lastScanAt: number | undefined, now: number = Date.now()): string | undefined {
-  if (!lastScanAt) return undefined;
-  const minutes = Math.max(0, Math.floor((now - lastScanAt) / 60_000));
-  if (minutes < 1) return "Scanned just now";
-  if (minutes < 60) return `Scanned ${minutes} min ago`;
+  return lastRunLabel("Scanned", lastScanAt, now);
+}
+
+/** "Imported 2 hours ago" style label for the last time a source ran. */
+export function lastRunLabel(verb: string, at: number | undefined, now: number = Date.now()): string | undefined {
+  if (!at) return undefined;
+  const minutes = Math.max(0, Math.floor((now - at) / 60_000));
+  if (minutes < 1) return `${verb} just now`;
+  if (minutes < 60) return `${verb} ${minutes} min ago`;
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `Scanned ${plural(hours, "hour", "hours")} ago`;
-  return `Scanned ${plural(Math.round(hours / 24), "day", "days")} ago`;
+  if (hours < 24) return `${verb} ${plural(hours, "hour", "hours")} ago`;
+  return `${verb} ${plural(Math.round(hours / 24), "day", "days")} ago`;
 }

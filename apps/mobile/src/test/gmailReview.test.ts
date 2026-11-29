@@ -6,6 +6,7 @@ import {
   describeApproveResult,
   describeScanResult,
   gmailAccountCount,
+  lastRunLabel,
   parseReviewPayload,
   reviewChoices,
   reviewLink,
@@ -120,6 +121,12 @@ describe("messages", () => {
     expect(scanLabel(now - 5 * 60_000, now)).toBe("Scanned 5 min ago");
     expect(scanLabel(now - 3 * 3600_000, now)).toBe("Scanned 3 hours ago");
     expect(scanLabel(now - 2 * 86400_000, now)).toBe("Scanned 2 days ago");
+  });
+
+  it("labels the last calendar import the same way", () => {
+    const now = Date.UTC(2030, 0, 10, 12);
+    expect(lastRunLabel("Imported", undefined, now)).toBeUndefined();
+    expect(lastRunLabel("Imported", now - 60 * 60_000, now)).toBe("Imported 1 hour ago");
   });
 
   it("counts active accounts with Gmail access", () => {

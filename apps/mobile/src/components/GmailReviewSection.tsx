@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { Fragment, useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import { haptic } from "../lib/haptic";
@@ -7,6 +7,7 @@ import type { Doc, Id } from "../../../../convex/_generated/dataModel";
 import { colors, radii, spacing, typography } from "../theme/tokens";
 import { createThemedStyles } from "../theme/themeRuntime";
 import { classifyError, createActionId, mobileLogger } from "../lib/logger";
+import { shortDate } from "../lib/calendarImport";
 import {
   buildApproveArgs,
   defaultChoice,
@@ -17,9 +18,10 @@ import {
   reviewLink,
   reviewSnippet,
   senderName,
+  suggestedDate,
   type ReviewChoice,
 } from "../lib/gmailReview";
-import { InboxTrayIcon } from "./UiIcons";
+import { ArrowUpRightIcon, LedgerCheckIcon } from "./UiIcons";
 
 type ReviewItem = Doc<"reviewQueue">;
 
@@ -107,7 +109,7 @@ export function GmailReviewSection() {
           setOutcome(null);
         } catch (error) {
           mobileLogger.warn("gmail_review_dismiss_failed", { errorType: classifyError(error) });
-          setOutcome({ kind: "error", message: "Could not dismiss. Try again." });
+          setOutcome({ kind: "error", message: "Could not skip. Try again." });
           haptic.error();
         }
       }),
@@ -140,71 +142,110 @@ export function GmailReviewSection() {
   // be cleared. With no Gmail account and nothing pending, stay out of the way.
   if (!enabled && items.length === 0 && !outcome) return null;
 
+  const loading = pendingItems === undefined && enabled;
+  const empty = pendingItems !== undefined && items.length === 0;
+  const anyBusy = items.some((item) => busy[item._id]);
+
+  const outcomeRow = outcome ? (
+    <View style={styles.outcomeRow}>
+      <Text
+        style={[styles.outcomeText, outcome.kind === "error" && styles.outcomeTextError]}
+        accessibilityLiveRegion="polite"
+      >
+        {outcome.message}
+      </Text>
+      {outcome.kind === "added" && outcome.taskIds.length > 0 ? (
+        <Pressable
+          onPress={() => void undo(outcome.taskIds)}
+          disabled={Boolean(busy.undo)}
+          accessibilityRole="button"
+          accessibilityLabel="Undo adding these tasks"
+          hitSlop={6}
+          style={({ pressed }) => [styles.softButton, pressed && styles.pressed, busy.undo && styles.disabled]}
+        >
+          <Text style={styles.softButtonText}>{busy.undo ? "Undoing…" : "Undo"}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  ) : null;
+
+  if (empty) {
+    return (
+      <View style={styles.card}>
+        <View style={styles.emptyWrap}>
+          <View style={styles.emptyIconWrap}>
+            <LedgerCheckIcon color={colors.textSecondary} size={28} />
+          </View>
+          <Text style={styles.emptyTitle}>Nothing to review.</Text>
+          <Text style={styles.emptyText}>Mail with a deadline or a request shows up here after a scan.</Text>
+        </View>
+        {outcomeRow ? (
+          <>
+            <View style={styles.divider} />
+            {outcomeRow}
+          </>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
-    <View style={styles.wrap}>
-      <View style={styles.headingRow}>
-        <Text style={styles.heading}>{items.length > 0 ? `Mail to review · ${items.length}` : "Mail to review"}</Text>
+    <View style={styles.card}>
+      <View style={styles.headerRow}>
+        <View style={styles.iconWrap}>
+          <LedgerCheckIcon color={colors.textSecondary} size={18} />
+        </View>
+        <View style={styles.headerCopy}>
+          <Text style={styles.label}>From your mail</Text>
+          <Text style={styles.help}>
+            {loading
+              ? "Loading…"
+              : items.length === 1
+                ? "1 email waiting for review"
+                : `${items.length} emails waiting for review`}
+          </Text>
+        </View>
         {items.length > 1 ? (
           <Pressable
             onPress={() => void approve(items)}
-            disabled={items.some((item) => busy[item._id])}
+            disabled={anyBusy}
             accessibilityRole="button"
             accessibilityLabel={`Add all ${items.length} as tasks`}
-            hitSlop={8}
-            style={({ pressed }) => [styles.headingAction, pressed && styles.pressed]}
+            hitSlop={6}
+            style={({ pressed }) => [styles.softButton, pressed && styles.pressed, anyBusy && styles.disabled]}
           >
-            <Text style={styles.headingActionText}>Add all</Text>
+            <Text style={styles.softButtonText}>Add all</Text>
           </Pressable>
         ) : null}
       </View>
 
-      {outcome ? (
-        <View style={[styles.outcome, outcome.kind === "error" && styles.outcomeError]}>
-          <Text style={styles.outcomeText}>{outcome.message}</Text>
-          {outcome.kind === "added" && outcome.taskIds.length > 0 ? (
-            <Pressable
-              onPress={() => void undo(outcome.taskIds)}
-              disabled={Boolean(busy.undo)}
-              accessibilityRole="button"
-              accessibilityLabel="Undo adding these tasks"
-              hitSlop={8}
-              style={({ pressed }) => [styles.outcomeAction, pressed && styles.pressed]}
-            >
-              <Text style={styles.outcomeActionText}>{busy.undo ? "Undoing…" : "Undo"}</Text>
-            </Pressable>
-          ) : null}
-        </View>
+      {outcomeRow ? (
+        <>
+          <View style={styles.divider} />
+          {outcomeRow}
+        </>
       ) : null}
 
-      {pendingItems === undefined && enabled ? (
-        <ActivityIndicator color={colors.textMuted} style={{ marginTop: spacing.sm }} />
-      ) : null}
-
-      {pendingItems !== undefined && items.length === 0 ? (
-        <View style={styles.emptyState}>
-          <View style={styles.emptyIconWrap}>
-            <InboxTrayIcon color={colors.textSecondary} size={22} />
-          </View>
-          <Text style={styles.emptyText}>Nothing to review. Scan mail to look for tasks.</Text>
-        </View>
-      ) : null}
+      {loading ? <ActivityIndicator color={colors.textMuted} style={styles.loading} /> : null}
 
       {items.map((item) => (
-        <ReviewCard
-          key={item._id}
-          item={item}
-          choice={choiceByItem[item._id]}
-          busy={Boolean(busy[item._id])}
-          onChoose={(choice) => setChoiceByItem((prev) => ({ ...prev, [item._id]: choice }))}
-          onApprove={() => void approve([item])}
-          onDismiss={() => void dismiss(item)}
-        />
+        <Fragment key={item._id}>
+          <View style={styles.divider} />
+          <ReviewRow
+            item={item}
+            choice={choiceByItem[item._id]}
+            busy={Boolean(busy[item._id])}
+            onChoose={(choice) => setChoiceByItem((prev) => ({ ...prev, [item._id]: choice }))}
+            onApprove={() => void approve([item])}
+            onDismiss={() => void dismiss(item)}
+          />
+        </Fragment>
       ))}
     </View>
   );
 }
 
-function ReviewCard({
+function ReviewRow({
   item,
   choice,
   busy,
@@ -219,38 +260,79 @@ function ReviewCard({
   onApprove: () => void;
   onDismiss: () => void;
 }) {
-  const { from, reasons } = parseReviewPayload(item.payloadJson);
+  const { from } = parseReviewPayload(item.payloadJson);
   const snippet = reviewSnippet(item.description);
   const link = reviewLink(item.description);
   const options = reviewChoices(item);
   const active = choice ?? defaultChoice(item);
+  const due = suggestedDate(item);
+  const meta = [from ? senderName(from) : undefined, due ? `due ${shortDate(due)}` : undefined]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
-    <View style={styles.itemCard}>
-      {from ? (
-        <Text style={styles.itemFrom} numberOfLines={1}>
-          {senderName(from)}
-        </Text>
-      ) : null}
-      <Text style={styles.itemTitle} numberOfLines={2}>
-        {item.title}
-      </Text>
+    <View style={styles.item}>
+      <View style={styles.itemTop}>
+        <View style={styles.itemCopy}>
+          <Text style={styles.label} numberOfLines={2}>
+            {item.title}
+          </Text>
+          {meta ? (
+            link ? (
+              <Pressable
+                onPress={() => void Linking.openURL(link)}
+                accessibilityRole="link"
+                accessibilityLabel={`${meta}. Open in Gmail`}
+                hitSlop={6}
+                style={({ pressed }) => [styles.metaLink, pressed && styles.pressed]}
+              >
+                <Text style={styles.help} numberOfLines={1}>
+                  {meta}
+                </Text>
+                <ArrowUpRightIcon color={colors.textMuted} size={13} strokeWidth={1.8} />
+              </Pressable>
+            ) : (
+              <Text style={styles.help} numberOfLines={1}>
+                {meta}
+              </Text>
+            )
+          ) : null}
+        </View>
+        <View style={styles.itemActions}>
+          <Pressable
+            onPress={onDismiss}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel={`Skip ${item.title}`}
+            hitSlop={6}
+            style={({ pressed }) => [styles.softButton, pressed && styles.pressed, busy && styles.disabled]}
+          >
+            <Text style={styles.softButtonText}>Skip</Text>
+          </Pressable>
+          <Pressable
+            onPress={onApprove}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel={`Add ${item.title} as a task`}
+            hitSlop={6}
+            style={({ pressed }) => [styles.solidButton, pressed && styles.pressed, busy && styles.disabled]}
+          >
+            {busy ? (
+              <ActivityIndicator color={colors.textInverse} size="small" style={styles.buttonSpinner} />
+            ) : (
+              <Text style={styles.solidButtonText}>Add</Text>
+            )}
+          </Pressable>
+        </View>
+      </View>
+
       {snippet ? (
-        <Text style={styles.itemBody} numberOfLines={2}>
+        <Text style={styles.snippet} numberOfLines={2}>
           {snippet}
         </Text>
       ) : null}
-      {reasons.length > 0 ? (
-        <View style={styles.reasonRow}>
-          {reasons.map((reason) => (
-            <Text key={reason} style={styles.reason}>
-              {reason}
-            </Text>
-          ))}
-        </View>
-      ) : null}
 
-      <View style={styles.chipRow}>
+      <View style={styles.chipRow} accessibilityLabel="When to schedule it">
         {options.map((option) => {
           const selected = active === option.value;
           return (
@@ -267,200 +349,191 @@ function ReviewCard({
           );
         })}
       </View>
-
-      <View style={styles.actionRow}>
-        {link ? (
-          <Pressable
-            onPress={() => void Linking.openURL(link)}
-            accessibilityRole="link"
-            accessibilityLabel="Open in Gmail"
-            hitSlop={8}
-            style={({ pressed }) => [styles.secondaryAction, styles.leading, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryActionText}>Open in Gmail</Text>
-          </Pressable>
-        ) : null}
-        <Pressable
-          onPress={onDismiss}
-          disabled={busy}
-          accessibilityRole="button"
-          accessibilityLabel={`Dismiss ${item.title}`}
-          hitSlop={8}
-          style={({ pressed }) => [styles.secondaryAction, pressed && styles.pressed, busy && styles.disabled]}
-        >
-          <Text style={styles.secondaryActionText}>Dismiss</Text>
-        </Pressable>
-        <Pressable
-          onPress={onApprove}
-          disabled={busy}
-          accessibilityRole="button"
-          accessibilityLabel={`Add ${item.title} as a task`}
-          style={({ pressed }) => [styles.primaryAction, pressed && styles.pressed, busy && styles.disabled]}
-        >
-          <Text style={styles.primaryActionText}>{busy ? "Adding…" : "Add task"}</Text>
-        </Pressable>
-      </View>
     </View>
   );
 }
 
 const styles = createThemedStyles({
-  wrap: {
+  // Mirrors SettingsSheet's sectionCard so this reads as one more settings card.
+  card: {
+    backgroundColor: colors.bgCard,
+    borderRadius: radii.xl,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    padding: spacing.lg,
     gap: spacing.sm,
-    marginTop: spacing.md,
   },
-  headingRow: {
+  divider: {
+    height: 1,
+    backgroundColor: colors.bgInput,
+    marginHorizontal: -spacing.lg,
+    marginVertical: spacing.xs,
+  },
+  headerRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    minHeight: 32,
+    gap: spacing.md,
   },
-  heading: {
-    ...typography.micro,
-    color: colors.textMuted,
-  },
-  headingAction: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-  },
-  headingActionText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
-  },
-  outcome: {
-    flexDirection: "row",
+  iconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
     alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.md,
+    justifyContent: "center",
     backgroundColor: colors.bgSurface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
   },
-  outcomeError: {
-    borderColor: colors.error,
+  headerCopy: {
+    flex: 1,
+    gap: 4,
+  },
+  label: {
+    ...typography.bodyMd,
+    color: colors.textPrimary,
+    fontFamily: "Geist_600SemiBold",
+  },
+  help: {
+    ...typography.bodyMd,
+    color: colors.textMuted,
+    lineHeight: 18,
+    flexShrink: 1,
+  },
+  loading: {
+    marginVertical: spacing.sm,
+  },
+  outcomeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
   },
   outcomeText: {
     ...typography.bodyMd,
     flex: 1,
-    color: colors.textPrimary,
-  },
-  outcomeAction: {
-    minHeight: 32,
-    justifyContent: "center",
-    paddingHorizontal: spacing.xs,
-  },
-  outcomeActionText: {
-    ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textPrimary,
-  },
-  emptyText: {
-    ...typography.bodyMd,
-    flex: 1,
+    lineHeight: 18,
     color: colors.textSecondary,
   },
-  emptyState: {
+  outcomeTextError: {
+    color: colors.error,
+  },
+  item: {
+    gap: spacing.sm,
+  },
+  itemTop: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: spacing.md,
+  },
+  itemCopy: {
+    flex: 1,
+    gap: 4,
+  },
+  metaLink: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
+  snippet: {
+    ...typography.bodyMd,
+    color: colors.textSecondary,
+    lineHeight: 18,
+  },
+  itemActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
   },
-  emptyIconWrap: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.md,
+  // Same squircle as SettingsSheet's softButton.
+  softButton: {
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm - 2,
+    borderRadius: radii.md,
     backgroundColor: colors.bgSurface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-  },
-  itemCard: {
-    borderRadius: radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    backgroundColor: colors.bgCard,
-    padding: spacing.md,
-    gap: spacing.xs,
   },
-  itemFrom: {
-    ...typography.micro,
-    color: colors.textMuted,
-  },
-  itemTitle: {
-    ...typography.bodyLg,
+  softButtonText: {
+    ...typography.bodyMd,
     color: colors.textPrimary,
   },
-  itemBody: {
+  solidButton: {
+    minWidth: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm - 2,
+    borderRadius: radii.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.textPrimary,
+    backgroundColor: colors.textPrimary,
+  },
+  solidButtonText: {
     ...typography.bodyMd,
-    color: colors.textSecondary,
+    fontFamily: "Geist_600SemiBold",
+    color: colors.textInverse,
   },
-  reasonRow: {
-    gap: 2,
-    marginTop: 2,
-  },
-  reason: {
-    ...typography.micro,
-    color: colors.textSecondary,
+  buttonSpinner: {
+    height: 18,
+    transform: [{ scale: 0.8 }],
   },
   chipRow: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: spacing.xs,
-    marginTop: spacing.xs,
+    gap: 6,
   },
   chip: {
-    paddingHorizontal: spacing.sm,
-    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: radii.md,
+    backgroundColor: colors.bgSurface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderControl,
-    justifyContent: "center",
+    borderColor: colors.borderSubtle,
   },
   chipActive: {
     backgroundColor: colors.textPrimary,
     borderColor: colors.textPrimary,
   },
   chipText: {
-    ...typography.micro,
+    ...typography.bodyMd,
     color: colors.textSecondary,
   },
   chipTextActive: {
     color: colors.textInverse,
+    fontFamily: "Geist_500Medium",
   },
-  actionRow: {
-    flexDirection: "row",
-    justifyContent: "flex-end",
+  // The app's empty state (Inbox, Completed, Goals), sized for a card.
+  emptyWrap: {
     alignItems: "center",
     gap: spacing.sm,
-    marginTop: spacing.sm,
+    paddingVertical: spacing.lg,
+    paddingHorizontal: spacing.md,
   },
-  leading: {
-    marginRight: "auto",
-  },
-  secondaryAction: {
-    minHeight: 44,
-    paddingHorizontal: spacing.sm,
-    justifyContent: "center",
-  },
-  secondaryActionText: {
-    ...typography.bodyMd,
-    color: colors.textSecondary,
-  },
-  primaryAction: {
-    backgroundColor: colors.textPrimary,
-    borderRadius: radii.lg,
-    minHeight: 44,
-    paddingHorizontal: spacing.lg,
+  emptyIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: radii.full,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: colors.bgSurface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.borderSubtle,
+    marginBottom: spacing.xs,
   },
-  primaryActionText: {
+  emptyTitle: {
+    ...typography.headline,
+    color: colors.textPrimary,
+    textAlign: "center",
+  },
+  emptyText: {
     ...typography.bodyMd,
-    fontFamily: "Geist_600SemiBold",
-    color: colors.textInverse,
+    color: colors.textSecondary,
+    textAlign: "center",
   },
   pressed: {
     opacity: 0.7,

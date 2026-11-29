@@ -1489,8 +1489,7 @@ function CliCredentialsSection({
 function SyncSection({ showToast }: { showToast: SettingsSheetProps["showToast"] }) {
   return (
     <View style={styles.screenBody}>
-      <GoogleAccountsSection showToast={showToast} />
-      <GmailReviewSection />
+      <GoogleAccountsSection showToast={showToast} review={<GmailReviewSection />} />
     </View>
   );
 }
