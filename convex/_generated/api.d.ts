@@ -20,6 +20,8 @@ import type * as automationTools from "../automationTools.js";
 import type * as calendarImport from "../calendarImport.js";
 import type * as calendarImportModel from "../calendarImportModel.js";
 import type * as crons from "../crons.js";
+import type * as gmailScan from "../gmailScan.js";
+import type * as gmailScanModel from "../gmailScanModel.js";
 import type * as goalLinkQueries from "../goalLinkQueries.js";
 import type * as goalProgress from "../goalProgress.js";
 import type * as goalProgressModel from "../goalProgressModel.js";
@@ -72,6 +74,8 @@ declare const fullApi: ApiFromModules<{
   calendarImport: typeof calendarImport;
   calendarImportModel: typeof calendarImportModel;
   crons: typeof crons;
+  gmailScan: typeof gmailScan;
+  gmailScanModel: typeof gmailScanModel;
   goalLinkQueries: typeof goalLinkQueries;
   goalProgress: typeof goalProgress;
   goalProgressModel: typeof goalProgressModel;

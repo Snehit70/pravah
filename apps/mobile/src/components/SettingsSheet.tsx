@@ -1490,8 +1490,7 @@ function SyncSection({ showToast }: { showToast: SettingsSheetProps["showToast"]
   return (
     <View style={styles.screenBody}>
       <GoogleAccountsSection showToast={showToast} />
-      {/* Mail captured by the old Gmail sync stays reviewable until it is cleared. */}
-      <GmailReviewSection enabled={false} showToast={showToast} />
+      <GmailReviewSection />
     </View>
   );
 }

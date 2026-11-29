@@ -552,7 +552,8 @@ export default defineSchema({
     .index("by_status", ["status"])
     .index("by_provider_external_id", ["provider", "externalId"])
     .index("by_owner_status", ["ownerTokenIdentifier", "status"])
-    .index("by_owner_provider_external_id", ["ownerTokenIdentifier", "provider", "externalId"]),
+    .index("by_owner_provider_external_id", ["ownerTokenIdentifier", "provider", "externalId"])
+    .index("by_owner_provider_status_deadline", ["ownerTokenIdentifier", "provider", "status", "deadline"]),
   syncRuns: defineTable({
     provider: v.union(v.literal("google_calendar"), v.literal("gmail")),
     direction: v.union(v.literal("import")),
