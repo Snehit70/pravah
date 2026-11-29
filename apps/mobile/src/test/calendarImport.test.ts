@@ -3,6 +3,8 @@ import {
   addButtonLabel,
   badgeLabel,
   buildConfirmArgs,
+  mergeConfirmResults,
+  splitConfirmArgs,
   calendarCount,
   dayLabel,
   describeImportResult,
@@ -176,6 +178,42 @@ describe("buildConfirmArgs", () => {
     const args = buildConfirmArgs(data, new Set(), "key-2");
     expect(args.items).toEqual([]);
     expect(args.dismissed.map((entry) => entry.externalKey)).toEqual(["m-a", "m-b"]);
+  });
+});
+
+describe("splitConfirmArgs", () => {
+  const item = (index: number) => ({
+    members: [{ googleAccountId: "acct-a", externalKey: `k${index}` }],
+    title: `Event ${index}`,
+    deadline: "2030-01-10",
+  });
+  const skip = (index: number) => ({ googleAccountId: "acct-a", externalKey: `d${index}` });
+
+  it("keeps a small confirm as one request with its own key", () => {
+    const args = { idempotencyKey: "key", items: [item(0)], dismissed: [skip(0)] };
+    expect(splitConfirmArgs(args)).toEqual([args]);
+  });
+
+  it("splits large confirms into batches the server accepts", () => {
+    const args = {
+      idempotencyKey: "key",
+      items: Array.from({ length: 450 }, (_, index) => item(index)),
+      dismissed: Array.from({ length: 10 }, (_, index) => skip(index)),
+    };
+    const batches = splitConfirmArgs(args);
+    expect(batches.map((batch) => batch.idempotencyKey)).toEqual(["key:0", "key:1", "key:2"]);
+    expect(batches.map((batch) => batch.items.length)).toEqual([200, 200, 50]);
+    expect(batches.map((batch) => batch.dismissed.length)).toEqual([10, 0, 0]);
+    expect(batches.flatMap((batch) => batch.items)).toEqual(args.items);
+  });
+
+  it("adds up the results of every batch", () => {
+    expect(
+      mergeConfirmResults([
+        { taskIds: ["t1", "t2"], timelineCount: 2, inboxCount: 0, skippedCount: 1 },
+        { taskIds: ["t3"], timelineCount: 1, inboxCount: 0, skippedCount: 0 },
+      ])
+    ).toEqual({ taskIds: ["t1", "t2", "t3"], timelineCount: 3, inboxCount: 0, skippedCount: 1 });
   });
 });
 

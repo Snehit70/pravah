@@ -16,6 +16,8 @@ import {
   addButtonLabel,
   badgeLabel,
   buildConfirmArgs,
+  chunk,
+  CONFIRM_LIMITS,
   dayLabel,
   declinedKeys,
   describeImportResult,
@@ -23,11 +25,13 @@ import {
   importWindow,
   initialSelection,
   loadingMessage,
+  mergeConfirmResults,
   multipleAccounts,
   previewRows,
   rowWhen,
   selectedCount,
   setDeclinedSelected,
+  splitConfirmArgs,
   toggleKey,
   type ImportRange,
 } from "../lib/calendarImport";
@@ -114,7 +118,12 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
     setActionError(null);
     try {
       const args = buildConfirmArgs(phase.preview, selected, phase.idempotencyKey);
-      const result = await confirmImport(args as FunctionArgs<typeof api.calendarImport.confirm>);
+      // Sequential, so a retry after a failed batch replays the ones before it.
+      const results: ConfirmResult[] = [];
+      for (const batch of splitConfirmArgs(args)) {
+        results.push(await confirmImport(batch as FunctionArgs<typeof api.calendarImport.confirm>));
+      }
+      const result = mergeConfirmResults(results);
       haptic.success();
       setPhase({ kind: "done", preview: phase.preview, result });
     } catch (error) {
@@ -131,7 +140,12 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
     setBusy(true);
     setActionError(null);
     try {
-      const undone = await undoImport({ taskIds: phase.result.taskIds });
+      const undone = { removed: 0, kept: 0 };
+      for (const taskIds of chunk(phase.result.taskIds, CONFIRM_LIMITS.undo)) {
+        const part = await undoImport({ taskIds });
+        undone.removed += part.removed;
+        undone.kept += part.kept;
+      }
       haptic.success();
       setPhase({ ...phase, undone });
     } catch (error) {

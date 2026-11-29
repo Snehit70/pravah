@@ -14,7 +14,7 @@ export type PreviewBadge = "declined" | "repeats" | "ended" | "started_earlier";
 /** The preview row shape returned by `calendarImport.preview`. */
 export type PreviewRowLike = {
   key: string;
-  members: Array<{ googleAccountId: string; externalKey: string }>;
+  members: Array<{ googleAccountId: string; externalKey: string; externalUpdatedAt?: string }>;
   groupKey?: string;
   title: string;
   description?: string;
@@ -177,7 +177,7 @@ export function multipleAccounts(preview: PreviewLike): boolean {
 export type ConfirmArgs = {
   idempotencyKey: string;
   items: Array<{
-    members: Array<{ googleAccountId: string; externalKey: string }>;
+    members: Array<{ googleAccountId: string; externalKey: string; externalUpdatedAt?: string }>;
     groupKey?: string;
     title: string;
     description?: string;
@@ -220,10 +220,51 @@ export function buildConfirmArgs(
         googleAccountId: member.googleAccountId,
         externalKey: member.externalKey,
         groupKey: row.groupKey,
-        externalUpdatedAt: row.externalUpdatedAt,
+        externalUpdatedAt: member.externalUpdatedAt ?? row.externalUpdatedAt,
       }))
     );
   return { idempotencyKey, items, dismissed };
+}
+
+/** Server limits per request, mirrored from `convex/calendarImport.ts` and
+ *  `convex/intake.ts`. */
+export const CONFIRM_LIMITS = { items: 200, dismissed: 500, undo: 200 } as const;
+
+export function chunk<T>(values: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let start = 0; start < values.length; start += size) chunks.push(values.slice(start, start + size));
+  return chunks;
+}
+
+/** Splits one confirm into requests the server accepts. Each batch gets its
+ *  own idempotency key derived from the original, so retrying after a partial
+ *  failure replays the batches that already went through. */
+export function splitConfirmArgs(args: ConfirmArgs): ConfirmArgs[] {
+  const itemBatches = chunk(args.items, CONFIRM_LIMITS.items);
+  const dismissedBatches = chunk(args.dismissed, CONFIRM_LIMITS.dismissed);
+  const count = Math.max(itemBatches.length, dismissedBatches.length);
+  if (count <= 1) return [args];
+  return Array.from({ length: count }, (_, index) => ({
+    idempotencyKey: `${args.idempotencyKey}:${index}`,
+    items: itemBatches[index] ?? [],
+    dismissed: dismissedBatches[index] ?? [],
+  }));
+}
+
+export type ConfirmOutcome<TaskId = string> = {
+  taskIds: TaskId[];
+  timelineCount: number;
+  inboxCount: number;
+  skippedCount: number;
+};
+
+export function mergeConfirmResults<TaskId>(results: readonly ConfirmOutcome<TaskId>[]): ConfirmOutcome<TaskId> {
+  return {
+    taskIds: results.flatMap((result) => result.taskIds),
+    timelineCount: results.reduce((sum, result) => sum + result.timelineCount, 0),
+    inboxCount: results.reduce((sum, result) => sum + result.inboxCount, 0),
+    skippedCount: results.reduce((sum, result) => sum + result.skippedCount, 0),
+  };
 }
 
 export function selectedCount(preview: PreviewLike, selected: ReadonlySet<string>): number {
