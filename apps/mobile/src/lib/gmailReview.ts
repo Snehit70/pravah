@@ -162,7 +162,7 @@ export function describeApproveResult(result: { timelineCount: number; inboxCoun
 
 export function scanLabel(lastScanAt: number | undefined, now: number = Date.now()): string | undefined {
   if (!lastScanAt) return undefined;
-  const minutes = Math.max(0, Math.round((now - lastScanAt) / 60_000));
+  const minutes = Math.max(0, Math.floor((now - lastScanAt) / 60_000));
   if (minutes < 1) return "Scanned just now";
   if (minutes < 60) return `Scanned ${minutes} min ago`;
   const hours = Math.round(minutes / 60);
