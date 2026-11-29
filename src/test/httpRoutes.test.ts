@@ -32,6 +32,11 @@ vi.mock("../../convex/_generated/server", () => ({
   ) => handler,
 }));
 
+// The Google link callback has its own tests; keep its server imports out.
+vi.mock("../../convex/googleAccounts", () => ({
+  handleGoogleLinkCallback: vi.fn(async () => new Response(null, { status: 302 })),
+}));
+
 vi.mock("../../convex/_generated/api", () => ({
   components: {
     betterAuth: "betterAuth",

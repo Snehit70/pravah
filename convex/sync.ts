@@ -3,6 +3,7 @@ import { query } from "./_generated/server";
 import { mutation } from "./writeServer";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireTokenIdentifier } from "./authHelpers";
+import { approveReviewRow, suggestedReviewDate } from "./intake";
 
 const providerValidator = v.union(v.literal("google_calendar"), v.literal("gmail"));
 
@@ -319,37 +320,12 @@ export const approveReviewItem = mutation({
       throw new Error("Review item is not pending");
     }
 
-    const effectiveScheduledDate = args.clearScheduledDate
+    // An omitted date falls back to the suggested one; the task lands on
+    // the Timeline for that day, or in the Inbox without a date.
+    const effectiveDate = args.clearScheduledDate
       ? undefined
-      : (args.scheduledDate ?? reviewItem.scheduledDate);
-    if (reviewItem.deadline && effectiveScheduledDate && effectiveScheduledDate > reviewItem.deadline) {
-      throw new Error("Cannot schedule task past its deadline");
-    }
-    const position = await getNextPosition(ctx, tokenIdentifier, effectiveScheduledDate);
-
-    const now = Date.now();
-    const taskId = await ctx.db.insert("tasks", {
-      title: reviewItem.title,
-      description: reviewItem.description,
-      type: reviewItem.deadline ? "deadline" : "open",
-      scheduledDate: effectiveScheduledDate,
-      deadline: reviewItem.deadline,
-      position,
-      status: effectiveScheduledDate ? "scheduled" : "inbox",
-      source: reviewItem.provider === "gmail" ? "gmail" : "gcal",
-      estimatedMinutes: reviewItem.estimatedMinutes,
-      tags: reviewItem.tags,
-      createdBy: tokenIdentifier,
-      ownerTokenIdentifier: tokenIdentifier,
-      createdAt: now,
-      updatedAt: now,
-    });
-
-    await ctx.db.patch(args.reviewId, {
-      status: "approved",
-      reviewedAt: now,
-      updatedAt: now,
-    });
+      : (args.scheduledDate ?? suggestedReviewDate(reviewItem));
+    const taskId = await approveReviewRow(ctx, tokenIdentifier, reviewItem, effectiveDate);
 
     return { taskId };
   },
