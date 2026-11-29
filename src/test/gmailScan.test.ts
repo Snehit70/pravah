@@ -15,7 +15,7 @@ const OWNER = "owner-1";
 const SCAN = { today: "2030-01-10", timeZone: "Asia/Kolkata" };
 const SENT_AT = Date.parse("2030-01-10T10:00:00+05:30");
 
-type Harness = ReturnType<typeof convexTest>;
+type Harness = ReturnType<typeof convexTest<typeof schema>>;
 
 async function seedAccount(
   t: Harness,
