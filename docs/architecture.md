@@ -116,13 +116,16 @@ Because dnd-kit clears all transforms synchronously when drag ends, and the Conv
 3. The displayed list is derived from `localOrder` (when set) so the DOM is already correct when dnd-kit resets transforms.
 4. `localOrder` is cleared once the server order matches or a task is added/removed.
 
-## Google Calendar Sync Flow
+## Google Calendar Import Flow
 
-1. Frontend obtains OAuth code via PKCE → calls `/google/token`.
-2. Access token triggers `/sync/google-calendar/import`.
-3. `syncActions.importGoogleCalendarAction` fetches events with cursor/retry.
-4. `sync.importGoogleCalendarEvents` upserts mappings + tasks.
-5. Integration status and sync run records are updated.
+Imports are one-way, from Google into Pravah, and always go through a preview.
+
+1. The mobile app links Google accounts through server OAuth (`googleAccounts.createLinkUrl` → `/google/link/callback`). Refresh tokens are stored encrypted per account.
+2. Settings → Sync → "Import today" / "Next 7 days" calls `calendarImport.preview`, which reads every chosen calendar on every linked account, collapses copies of one event, and marks what was already imported or skipped before.
+3. The user picks events; `calendarImport.confirm` creates tasks and records each event in the import ledger, so nothing is imported twice. Unchecked events are recorded as skipped.
+4. `intake.undoImport` removes the tasks from the last import.
+
+The browser-token import (`syncActions.importGoogleCalendarAction`, `POST /sync/google-calendar/import`) is retired: the action throws and the route returns 410.
 
 ## CI
 

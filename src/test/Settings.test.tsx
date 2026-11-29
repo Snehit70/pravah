@@ -16,11 +16,9 @@ const exportGoals = [{ id: "goal-1", text: "Goal" }];
 const exportLinks = { completed: "goal-1" };
 const queryReadMock = vi.fn();
 
-const upsertIntegrationMock = vi.fn();
-const enqueueGmailCandidateMock = vi.fn();
 const approveReviewItemMock = vi.fn();
 const rejectReviewItemMock = vi.fn();
-const importGoogleCalendarMock = vi.fn();
+const unlinkAccountMock = vi.fn();
 const issueBootstrapTokenMock = vi.fn();
 const revokeCredentialMock = vi.fn();
 const showErrorMock = vi.fn();
@@ -35,9 +33,26 @@ const pendingReviewItem = {
   payloadJson: JSON.stringify({ from: "pm@example.com", threadId: "thread-1" }),
 };
 
+const linkedAccounts = [
+  {
+    _id: "acct_1",
+    email: "work@example.com",
+    capabilities: ["calendar"],
+    status: "active",
+    calendarIds: ["primary"],
+    createdAt: 1,
+  },
+  {
+    _id: "acct_2",
+    email: "home@example.com",
+    capabilities: ["calendar", "gmail"],
+    status: "needs_reconnect",
+    calendarIds: [],
+    createdAt: 2,
+  },
+];
+
 const mutationMocks: Record<string, ReturnType<typeof vi.fn>> = {
-  "sync.upsertIntegration": upsertIntegrationMock,
-  "sync.enqueueGmailCandidate": enqueueGmailCandidateMock,
   "sync.approveReviewItem": approveReviewItemMock,
   "sync.rejectReviewItem": rejectReviewItemMock,
   "automation.issueBootstrapToken": issueBootstrapTokenMock,
@@ -65,7 +80,7 @@ vi.mock("convex/react", () => ({
     if (!mock) throw new Error(`Unexpected useMutation target: ${ref}`);
     return mock;
   },
-  useAction: () => importGoogleCalendarMock,
+  useAction: () => unlinkAccountMock,
   useQuery: (query: unknown, args: unknown) => {
     queryReadMock(query, args);
     if (query === "tasks.listTasks") return exportTasksResult;
@@ -84,29 +99,14 @@ vi.mock("convex/react", () => ({
       ];
     }
 
+    if (query === "googleAccounts.list") {
+      return { accounts: linkedAccounts, legacyIntegration: false };
+    }
+
     if (query === "auth.getCurrentUser") {
       return {
         email: "user@example.com",
       };
-    }
-
-    if (args && typeof args === "object" && "provider" in args) {
-      const provider = (args as { provider: string }).provider;
-      if (provider === "google_calendar") {
-        return {
-          integration: {
-            accountEmail: "user@example.com",
-            syncEnabled: true,
-          },
-        };
-      }
-      if (provider === "gmail") {
-        return {
-          integration: {
-            syncEnabled: true,
-          },
-        };
-      }
     }
 
     if (args && typeof args === "object" && "status" in args) {
@@ -127,40 +127,18 @@ vi.mock("../../convex/_generated/api", () => ({
       listCredentials: "automation.listCredentials",
     },
     sync: {
-      upsertIntegration: "sync.upsertIntegration",
-      enqueueGmailCandidate: "sync.enqueueGmailCandidate",
       approveReviewItem: "sync.approveReviewItem",
       rejectReviewItem: "sync.rejectReviewItem",
-      getIntegrationStatus: "sync.getIntegrationStatus",
       listReviewQueue: "sync.listReviewQueue",
     },
-    syncActions: {
-      importGoogleCalendarAction: "syncActions.importGoogleCalendarAction",
+    googleAccounts: {
+      list: "googleAccounts.list",
+      unlink: "googleAccounts.unlink",
     },
     auth: {
       getCurrentUser: "auth.getCurrentUser",
     },
   },
-}));
-
-vi.mock("../lib/google/api", () => ({
-  getGoogleTokens: () => ({ accessToken: "token", expiresIn: 3600, expired: false }),
-  saveGoogleTokens: vi.fn(),
-  clearGoogleTokens: vi.fn(),
-  revokeGoogleToken: vi.fn(),
-  fetchGoogleCalendars: vi.fn(async () => [
-    { id: "primary", summary: "Primary", primary: true },
-    { id: "team@example.com", summary: "Team", primary: false },
-  ]),
-  fetchGoogleAccountEmail: vi.fn(),
-  getGoogleAuthErrorMessage: vi.fn((error: unknown, fallback: string) => {
-    if (typeof error === "string") return error;
-    return fallback;
-  }),
-  getGoogleOAuthUrl: vi.fn(async () => "https://example.com/oauth"),
-  parseGoogleTokens: vi.fn(() => null),
-  exchangeGoogleAuthCode: vi.fn(),
-  fetchGmailMessages: vi.fn(async () => []),
 }));
 
 vi.mock("../components/useToast", () => ({
@@ -200,16 +178,12 @@ describe("SettingsPage", () => {
   beforeEach(() => {
     exportTasksResult = fullExportTasks;
     queryReadMock.mockClear();
-    upsertIntegrationMock.mockReset();
-    upsertIntegrationMock.mockResolvedValue(undefined);
-    enqueueGmailCandidateMock.mockReset();
-    enqueueGmailCandidateMock.mockResolvedValue({ deduplicated: false });
     approveReviewItemMock.mockReset();
     approveReviewItemMock.mockResolvedValue({ taskId: "task_1" });
     rejectReviewItemMock.mockReset();
     rejectReviewItemMock.mockResolvedValue(undefined);
-    importGoogleCalendarMock.mockReset();
-    importGoogleCalendarMock.mockResolvedValue(undefined);
+    unlinkAccountMock.mockReset();
+    unlinkAccountMock.mockResolvedValue(undefined);
     issueBootstrapTokenMock.mockReset();
     issueBootstrapTokenMock.mockResolvedValue({
       bootstrapToken: "pravah_bootstrap_demo",
@@ -310,62 +284,29 @@ describe("SettingsPage", () => {
     });
   });
 
-  it("preserves accountEmail when persisting calendar toggle state", async () => {
+  it("lists linked Google accounts and points imports to the mobile app", async () => {
     render(<SettingsPage onBack={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Open Sync settings" })).toHaveTextContent("Attention");
     await openCategory("Sync");
 
-    const calendarLabel = await screen.findByText("Google Calendar").then((el) => el.closest("label"));
-    const calendarToggle = calendarLabel?.querySelector("button");
-    expect(calendarToggle).toBeTruthy();
-
-    fireEvent.click(calendarToggle!);
-
-    await waitFor(() => {
-      expect(upsertIntegrationMock).toHaveBeenCalledWith({
-        provider: "google_calendar",
-        status: "connected",
-        syncEnabled: false,
-        accountEmail: "user@example.com",
-      });
-    });
+    expect(await screen.findByText("work@example.com")).toBeInTheDocument();
+    expect(screen.getByText("home@example.com")).toBeInTheDocument();
+    expect(screen.getByText("Calendar · Gmail")).toBeInTheDocument();
+    expect(screen.getByText("Reconnect in app")).toBeInTheDocument();
+    expect(screen.getByText(/Import from these in the Pravah mobile app/i)).toBeInTheDocument();
   });
 
-  it("passes selected calendar IDs and fullResync flag when syncing", async () => {
+  it("asks once more before unlinking an account", async () => {
     render(<SettingsPage onBack={vi.fn()} />);
     await openCategory("Sync");
 
+    const [firstUnlink] = await screen.findAllByRole("button", { name: "Unlink" });
+    fireEvent.click(firstUnlink);
+    expect(unlinkAccountMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm unlink" }));
     await waitFor(() => {
-      expect(screen.getByText("Team")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Full Resync" }));
-
-    await waitFor(() => {
-      expect(importGoogleCalendarMock).toHaveBeenCalledWith({
-        accessToken: "token",
-        calendarIds: ["primary", "team@example.com"],
-        fullResync: true,
-      });
-    });
-  });
-
-  it("preserves stored calendar selection during hydration", async () => {
-    localStorage.setItem("pravah_google_calendar_selection", JSON.stringify(["team@example.com"]));
-    render(<SettingsPage onBack={vi.fn()} />);
-    await openCategory("Sync");
-
-    await waitFor(() => {
-      expect(screen.getByText("Team")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Full Resync" }));
-
-    await waitFor(() => {
-      expect(importGoogleCalendarMock).toHaveBeenCalledWith({
-        accessToken: "token",
-        calendarIds: ["team@example.com"],
-        fullResync: true,
-      });
+      expect(unlinkAccountMock).toHaveBeenCalledWith({ accountId: "acct_1" });
     });
   });
 
