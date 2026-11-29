@@ -150,6 +150,7 @@ import { GmailReviewSection } from "./GmailReviewSection";
 import { AppUpdateSection } from "./AppUpdateSection";
 import { HomeWidgetSection } from "./HomeWidgetSection";
 import { WhatsNewPage } from "./WhatsNewSheet";
+import { GoogleAccountsSection } from "./GoogleAccountsSection";
 import { SnapWheelTimePicker } from "./SnapWheelTimePicker";
 import { SlidingSegmented, type SegmentedItem } from "./SlidingSegmented";
 import {
@@ -1637,6 +1638,8 @@ function SyncSection({
 
   return (
     <View style={styles.screenBody}>
+      <GoogleAccountsSection showToast={showToast} />
+
       <View style={styles.summaryRow}>
         <View style={styles.summaryCard}>
           <View style={styles.summaryKickerRow}>

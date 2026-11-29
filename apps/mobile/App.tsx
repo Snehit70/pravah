@@ -88,6 +88,7 @@ import { useTaskMutations } from "./src/hooks/useTaskMutations";
 import { useTaskQueries } from "./src/hooks/useTaskQueries";
 import { useWorkspaceSnapshot } from "./src/hooks/useWorkspaceSnapshot";
 import { clearHomeWidgets, useHomeWidgetSync, useWidgetDeepLinks } from "./src/widget/useHomeWidget";
+import { useGoogleLinkReturn } from "./src/hooks/useGoogleLinkReturn";
 import type { WidgetLinkTarget } from "./src/widget/widgetLinks";
 import { useWorkspaceState } from "./src/hooks/useWorkspaceState";
 import { useGoogleAuth } from "./src/hooks/useGoogleAuth";
@@ -1305,6 +1306,7 @@ function MobileApp() {
     [canUseWorkspaceActions, handleEditTask, handleTabChange, workspaceTaskCorpus],
   );
   useWidgetDeepLinks(handleWidgetLink);
+  useGoogleLinkReturn(showToast);
 
   const openSettingsModal = useCallback(() => {
     if (!canOpenSession) return;
