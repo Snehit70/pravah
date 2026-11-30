@@ -198,6 +198,15 @@ export function dateLabel(date: string): string {
 
 type DateHit = { date: string; text: string; before: string; sentence: string };
 
+function sentenceAround(text: string, start: number, end: number): string {
+  const head = text.slice(0, start);
+  const from = Math.max(head.lastIndexOf(". "), head.lastIndexOf("! "), head.lastIndexOf("? "), head.lastIndexOf("\n"));
+  const tail = text.slice(end);
+  const stops = [tail.indexOf(". "), tail.indexOf("! "), tail.indexOf("? "), tail.indexOf("\n")].filter((i) => i >= 0);
+  const to = stops.length > 0 ? end + Math.min(...stops) : text.length;
+  return text.slice(from + 1, to + 1).trim();
+}
+
 /** A match only counts when it names a real day: a month or weekday name,
  *  today/tomorrow, a numeric date, or an ordinal day. This drops chrono's
  *  loose reads such as "the Week" (as in "Week 8") or "59 Hrs". */
