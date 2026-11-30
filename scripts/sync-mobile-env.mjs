@@ -37,13 +37,20 @@ try {
 // so a hand-picked backend (for example prod) survives every sync.
 const keepExisting = (key, fallback) => existingTarget.get(key) || fallback;
 
-const convexUrl = env.get("VITE_CONVEX_URL") ?? "";
-const convexSiteUrl = env.get("VITE_CONVEX_SITE_URL") ?? convexUrl.replace(".convex.cloud", ".convex.site");
+const rootConvexUrl = env.get("VITE_CONVEX_URL") ?? "";
+const convexUrl = keepExisting("EXPO_PUBLIC_CONVEX_URL", rootConvexUrl);
+// The site URL follows whichever Convex URL is kept, so a hand-picked mobile
+// backend never pairs with the root deployment's HTTP routes.
+const convexSiteUrl =
+  existingTarget.get("EXPO_PUBLIC_CONVEX_SITE_URL") ||
+  (existingTarget.get("EXPO_PUBLIC_CONVEX_URL")
+    ? convexUrl.replace(".convex.cloud", ".convex.site")
+    : (env.get("VITE_CONVEX_SITE_URL") ?? rootConvexUrl.replace(".convex.cloud", ".convex.site")));
 const googleWebClientId = env.get("VITE_GOOGLE_CLIENT_ID") ?? "";
 
 const output = [
-  `EXPO_PUBLIC_CONVEX_URL=${keepExisting("EXPO_PUBLIC_CONVEX_URL", convexUrl)}`,
-  `EXPO_PUBLIC_CONVEX_SITE_URL=${keepExisting("EXPO_PUBLIC_CONVEX_SITE_URL", convexSiteUrl)}`,
+  `EXPO_PUBLIC_CONVEX_URL=${convexUrl}`,
+  `EXPO_PUBLIC_CONVEX_SITE_URL=${convexSiteUrl}`,
   `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=${googleWebClientId}`,
   `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID=${keepExisting("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID", googleWebClientId)}`,
   `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=${keepExisting("EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID", googleWebClientId)}`,
