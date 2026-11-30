@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from "react-native";
 import { BlurTargetView, BlurView } from "expo-blur";
 import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
@@ -37,6 +37,24 @@ import {
 } from "./UiIcons";
 
 type ShowToast = (next: { kind: "error" | "info"; message: string }) => void;
+
+// Each Sync page is its own Settings route, so this component remounts on
+// every navigation. Scan state lives outside it: a scan started on the Gmail
+// page keeps reporting on the overview, and a second tap cannot start another.
+type ScanState = { scanning: boolean; message: string | null };
+let scanState: ScanState = { scanning: false, message: null };
+const scanListeners = new Set<() => void>();
+function setScanState(next: ScanState) {
+  scanState = next;
+  scanListeners.forEach((listener) => listener());
+}
+function subscribeScan(listener: () => void) {
+  scanListeners.add(listener);
+  return () => {
+    scanListeners.delete(listener);
+  };
+}
+const getScanState = () => scanState;
 
 type Props = {
   showToast: ShowToast;
@@ -80,8 +98,9 @@ function accessLabel(capabilities: readonly GoogleCapability[]): string {
 
 /**
  * Settings → Sync. The overview lists Calendar, Gmail and Google accounts as
- * rows; each row opens its own sub-page (`view`). Every page shares this
- * component's state, so the import sheet and scan status survive navigation.
+ * rows; each row opens its own sub-page (`view`). Each page is a separate
+ * route, so state that must outlive navigation (the Gmail scan) is kept at
+ * module level.
  * Linking runs through Google's consent page in the browser; the account list
  * is a reactive query, so it updates on its own when that flow finishes.
  */
@@ -90,6 +109,11 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
   // does not throw from the query.
   const { isAuthenticated } = useConvexAuth();
   const data = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
+  // Same arguments as GmailReviewSection, so both share one subscription.
+  const pendingReview = useQuery(
+    api.sync.listReviewQueue,
+    isAuthenticated ? { status: "pending", provider: "gmail", limit: 25 } : "skip"
+  );
   const createLinkUrl = useAction(api.googleAccounts.createLinkUrl);
   const [chooserOpen, setChooserOpen] = useState(false);
   const [chosen, setChosen] = useState<GoogleCapability[]>(["calendar", "gmail"]);
@@ -98,8 +122,7 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
   const [importRequest, setImportRequest] = useState<CalendarImportRequest | null>(null);
   const importSeq = useRef(0);
   const scanMail = useAction(api.gmailScan.scan);
-  const [scanning, setScanning] = useState(false);
-  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const { scanning, message: scanMessage } = useSyncExternalStore(subscribeScan, getScanState);
   const [range, setRange] = useState<CalendarImportRequest["range"]>("today");
 
   const startLink = useCallback(
@@ -127,25 +150,29 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
   const mailAccounts = gmailAccountCount(accounts);
   const lastImportAt = latest(accounts, (account) => account.lastCalendarImportAt);
   const lastScanAt = latest(accounts, (account) => account.lastGmailScanAt);
+  // Mail already waiting for review stays reachable after its account loses
+  // Gmail access or is unlinked; only scanning needs a Gmail account.
+  const reviewCount = pendingReview?.length ?? 0;
+  const showGmail = mailAccounts > 0 || reviewCount > 0;
+  const reviewHelp = reviewCount === 1 ? "1 email to review" : `${reviewCount} emails to review`;
 
   // Settings is a full-screen modal, so the result shows in the Gmail row
   // instead of in an app toast hidden behind it.
   const startScan = async () => {
-    if (scanning) return;
-    setScanning(true);
-    setScanMessage(null);
+    if (getScanState().scanning) return;
+    setScanState({ scanning: true, message: null });
     haptic.selection();
+    let message: string;
     try {
       const result = await scanMail(scanArgs());
-      setScanMessage(describeScanResult(result));
+      message = describeScanResult(result);
       if (result.added > 0) haptic.success();
     } catch (error) {
       mobileLogger.warn("gmail_scan_failed", { errorType: classifyError(error) });
-      setScanMessage(serverErrorMessage(error, "Could not scan mail. Try again."));
+      message = serverErrorMessage(error, "Could not scan mail. Try again.");
       haptic.error();
-    } finally {
-      setScanning(false);
     }
+    setScanState({ scanning: false, message });
   };
 
   const openImport = (requested: CalendarImportRequest["range"]) => {
@@ -195,10 +222,23 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
     );
   }
 
-  if (accounts.length === 0) {
+  if (accounts.length === 0 && view !== "gmail") {
     return (
       <>
         <View style={styles.card}>
+          {view === "overview" && reviewCount > 0 ? (
+            <>
+              <View style={styles.block}>
+                <SyncNavRow
+                  icon={<GmailAsset color={colors.textPrimary} width={18} height={18} />}
+                  label="Gmail"
+                  help={reviewHelp}
+                  onPress={() => onOpenView("gmail")}
+                />
+              </View>
+              <View style={styles.divider} />
+            </>
+          ) : null}
           <View style={styles.row}>
             <View style={styles.iconWrap}>
               <GoogleAsset color={colors.textPrimary} width={18} height={18} />
@@ -238,7 +278,10 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
     : calendars === 0
       ? "Choose calendars on the Accounts page"
       : (lastRunLabel("Imported", lastImportAt) ?? "Events you pick become tasks");
-  const gmailHelp = scanMessage ?? scanLabel(lastScanAt) ?? "Finds mail with a deadline or a request";
+  const gmailHelp =
+    mailAccounts === 0
+      ? reviewHelp
+      : (scanMessage ?? scanLabel(lastScanAt) ?? "Finds mail with a deadline or a request");
   const accountsHelp = accounts.length === 1 ? "1 linked" : `${accounts.length} linked`;
 
   if (view === "overview") {
@@ -255,8 +298,8 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
               />
             </View>
           ) : null}
-          {hasCalendar && mailAccounts > 0 ? <View style={styles.divider} /> : null}
-          {mailAccounts > 0 ? (
+          {hasCalendar && showGmail ? <View style={styles.divider} /> : null}
+          {showGmail ? (
             <View style={styles.block}>
               <SyncNavRow
                 icon={<GmailAsset color={colors.textPrimary} width={18} height={18} />}
@@ -266,7 +309,7 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
               />
             </View>
           ) : null}
-          {hasCalendar || mailAccounts > 0 ? <View style={styles.divider} /> : null}
+          {hasCalendar || showGmail ? <View style={styles.divider} /> : null}
           <View style={styles.block}>
             <SyncNavRow
               icon={<GoogleAsset color={colors.textPrimary} width={18} height={18} />}
