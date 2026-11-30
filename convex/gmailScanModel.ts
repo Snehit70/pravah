@@ -4,10 +4,11 @@ import { addDays } from "./calendarImportModel";
 /** Pure Gmail-scan rules: which recent mail looks like a task, and what the
  *  review row says about it. No I/O here, so the rules are tested directly. */
 
-export const GMAIL_SCAN_QUERY =
-  "in:inbox newer_than:7d -category:promotions -category:social -category:forums -from:me";
+/** No category filters: course and mailing-list mail (often in Forums or
+ *  Promotions) carries real deadlines. Everything goes to review instead. */
+export const GMAIL_SCAN_QUERY = "in:inbox newer_than:7d -from:me";
 export const MAX_SCAN_MESSAGES = 100;
-export const MAX_SCAN_THREADS = 50;
+export const MAX_SCAN_THREADS = 100;
 export const MAX_DAYS_AHEAD = 60;
 
 const MAX_TITLE_LENGTH = 120;
@@ -153,8 +154,6 @@ const DEADLINE_SIGNAL =
   /\b(due|deadline|no later than|rsvp|respond by|expires?|expiring|last day|submit|payment|invoice|renew|renewal|register by|action required)\b/i;
 /** Words that only count right before a date: "by Friday", "before Dec 4". */
 const ADJACENT_SIGNAL = /\b(by|before|until|due|on or before)\s+(the\s+)?$/i;
-/** Bills still matter when they come from a mailing system. */
-const BULK_SAFE_SIGNAL = /\b(due|payment|invoice|expires?|expiring)\b/i;
 const REQUEST_PHRASE = /\b(action required|please (reply|respond|confirm|review|sign|complete))\b/i;
 
 /** The message's moment as wall-clock time in `timeZone`, written as UTC.
@@ -208,11 +207,24 @@ function sentenceAround(text: string, start: number, end: number): string {
   return text.slice(from + 1, to + 1).trim();
 }
 
+/** A match only counts when it names a real day: a month or weekday name,
+ *  today/tomorrow, a numeric date, or an ordinal day. This drops chrono's
+ *  loose reads such as "the Week" (as in "Week 8") or "59 Hrs". */
+const REAL_DATE =
+  /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\b(today|tonight|tomorrow)\b|\d{1,2}[/.-]\d{1,2}|\b\d{1,2}(st|nd|rd|th)\b/i;
+/** Numeric dates like 05/12/2026, which are read day-first (05 = day). */
+const NUMERIC_DATE = /^\d{1,2}[/.-]\d{1,2}([/.-]\d{2,4})?/;
+
 function findDates(text: string, reference: Date, today: string): DateHit[] {
   const latest = addDays(today, MAX_DAYS_AHEAD);
+  const options = { instant: reference, timezone: 0 };
   const hits: DateHit[] = [];
-  for (const result of chrono.parse(text, { instant: reference, timezone: 0 }, { forwardDate: true })) {
-    const start = result.start;
+  for (const result of chrono.parse(text, options, { forwardDate: true })) {
+    if (!REAL_DATE.test(result.text)) continue;
+    // chrono's default parser is month-first; numeric dates here are day-first.
+    const start = NUMERIC_DATE.test(result.text.trim())
+      ? (chrono.en.GB.parse(result.text, options, { forwardDate: true })[0]?.start ?? result.start)
+      : result.start;
     if (!start.isCertain("day") && !start.isCertain("weekday") && !start.isCertain("month")) continue;
     if (/^(right )?now$/i.test(result.text.trim())) continue;
     const date = `${start.get("year")}-${pad(start.get("month") ?? 1)}-${pad(start.get("day") ?? 1)}`;
@@ -227,9 +239,10 @@ function findDates(text: string, reference: Date, today: string): DateHit[] {
   return hits;
 }
 
-/** Scores one message. Returns a candidate only for mail that names a date
- *  with a deadline word next to it, or asks the user directly to act. Leans
- *  toward missing a task over flagging a newsletter. */
+/** Scores one message. Any upcoming date makes it a candidate, preferring a
+ *  date with a deadline word next to it. Without a date, a direct request
+ *  ("please confirm") counts. Mailing-list mail is not filtered out, only
+ *  labelled, so the user decides in review. */
 export function scoreMessage(input: {
   subject: string;
   body: string;
@@ -241,31 +254,30 @@ export function scoreMessage(input: {
 }): { deadline?: string; reasons: string[] } | null {
   const reference = wallClock(input.messageAt, input.timeZone);
   const subjectSignal = DEADLINE_SIGNAL.exec(input.subject)?.[0];
-  const direct = input.sentDirectly ? ["Sent directly to you"] : [];
-
-  const sources: Array<{ text: string; inSubject: boolean }> = [
-    { text: input.subject, inSubject: true },
-    { text: input.body.slice(0, MAX_BODY_CHARS), inSubject: false },
+  const extra = [
+    ...(input.sentDirectly ? ["Sent directly to you"] : []),
+    ...(input.bulk ? ["From a mailing list"] : []),
   ];
-  for (const source of sources) {
-    for (const hit of findDates(source.text, reference, input.today)) {
+
+  const hits = [input.subject, input.body.slice(0, MAX_BODY_CHARS)].flatMap((text) =>
+    findDates(text, reference, input.today).map((hit) => {
       const adjacent = ADJACENT_SIGNAL.exec(hit.before)?.[1];
-      const nearby = DEADLINE_SIGNAL.exec(hit.sentence)?.[0];
-      const signal = adjacent ?? nearby ?? subjectSignal;
-      if (!signal) continue;
-      // Mailing-list mail counts only when its subject is a bill or expiry.
-      if (input.bulk && !(subjectSignal && BULK_SAFE_SIGNAL.test(subjectSignal))) continue;
-      const quote = adjacent ? `${adjacent} ${hit.text}` : hit.text;
-      const reasons = [`"${quote}" → ${dateLabel(hit.date)}`];
-      if (!adjacent) reasons.push(`Mentions "${signal.toLowerCase()}"`);
-      return { deadline: hit.date, reasons: [...reasons, ...direct] };
-    }
+      const signal = adjacent ?? DEADLINE_SIGNAL.exec(hit.sentence)?.[0] ?? subjectSignal;
+      return { hit, adjacent, signal };
+    })
+  );
+  const best = hits.find((entry) => entry.signal) ?? hits[0];
+  if (best) {
+    const { hit, adjacent, signal } = best;
+    const quote = adjacent ? `${adjacent} ${hit.text}` : hit.text;
+    const reasons = [`"${quote}" → ${dateLabel(hit.date)}`];
+    if (signal && !adjacent) reasons.push(`Mentions "${signal.toLowerCase()}"`);
+    return { deadline: hit.date, reasons: [...reasons, ...extra] };
   }
 
-  if (input.bulk || !input.sentDirectly) return null;
   const request = REQUEST_PHRASE.exec(input.subject) ?? REQUEST_PHRASE.exec(input.body.slice(0, MAX_BODY_CHARS));
   if (!request) return null;
-  return { reasons: [`Asks: "${request[0].toLowerCase()}"`, ...direct] };
+  return { reasons: [`Asks: "${request[0].toLowerCase()}"`, ...extra] };
 }
 
 /** Turns a fetched message into a review candidate, or null when it doesn't

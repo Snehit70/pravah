@@ -122,7 +122,7 @@ describe("gmail scan", () => {
     const calls = stubGmail([
       mail("m2", "t1", "Re: Report", "Can you send the report by Friday?"),
       mail("m1", "t1", "Report", "Draft attached."),
-      mail("m3", "t2", "Lunch", "See you on Friday!"),
+      mail("m3", "t2", "Lunch", "Thanks for lunch, that was fun!"),
     ]);
 
     const first = await client.action(api.gmailScan.scan, SCAN);

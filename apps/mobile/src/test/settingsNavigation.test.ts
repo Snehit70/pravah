@@ -56,6 +56,24 @@ describe("settingsNavigationReducer", () => {
     ).toEqual(INITIAL_SETTINGS_NAVIGATION);
   });
 
+  it("opens a Sync sub-page from the Sync overview", () => {
+    expect(
+      settingsNavigationReducer(
+        { screen: "detail", category: "sync" },
+        { type: "openSyncPage", page: "accounts" },
+      ),
+    ).toEqual({ screen: "detail", category: "sync", syncPage: "accounts" });
+  });
+
+  it("returns to the Sync overview from a Sync sub-page", () => {
+    expect(
+      settingsNavigationReducer(
+        { screen: "detail", category: "sync", syncPage: "gmail" },
+        { type: "back" },
+      ),
+    ).toEqual({ screen: "detail", category: "sync" });
+  });
+
   it("resets to the list from any screen", () => {
     expect(
       settingsNavigationReducer(

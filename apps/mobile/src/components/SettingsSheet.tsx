@@ -118,6 +118,7 @@ import {
   settingsNavigationReducer,
   type SettingsCategoryKey,
   type SettingsNavigationState,
+  type SettingsSyncPage,
 } from "../lib/settingsNavigation";
 import type {
   AccentColor,
@@ -206,9 +207,15 @@ const RETRY_QUEUE_STORAGE_KEY = "pravah_mobile_retry_queue_v1";
 
 type SettingsRouteDirection = "forward" | "back";
 
+const SYNC_PAGE_TITLES: Record<SettingsSyncPage, string> = {
+  calendar: "Calendar",
+  gmail: "Gmail",
+  accounts: "Google accounts",
+};
+
 function getSettingsRouteKey(navigation: SettingsNavigationState) {
   if (navigation.screen === "list") return "list";
-  return `detail-${navigation.category}-${navigation.page ?? "root"}`;
+  return `detail-${navigation.category}-${navigation.syncPage ?? navigation.page ?? "root"}`;
 }
 
 type CategoryIconProps = {
@@ -1486,10 +1493,23 @@ function CliCredentialsSection({
   );
 }
 
-function SyncSection({ showToast }: { showToast: SettingsSheetProps["showToast"] }) {
+function SyncSection({
+  showToast,
+  syncPage,
+  onOpenSyncPage,
+}: {
+  showToast: SettingsSheetProps["showToast"];
+  syncPage?: SettingsSyncPage;
+  onOpenSyncPage: (page: SettingsSyncPage) => void;
+}) {
   return (
     <View style={styles.screenBody}>
-      <GoogleAccountsSection showToast={showToast} review={<GmailReviewSection />} />
+      <GoogleAccountsSection
+        showToast={showToast}
+        view={syncPage ?? "overview"}
+        onOpenView={onOpenSyncPage}
+        review={<GmailReviewSection />}
+      />
     </View>
   );
 }
@@ -2352,6 +2372,7 @@ function renderDetailScreen(
     onWipeLocalData: () => void;
     mobileRelease: ReturnType<typeof useMobileRelease>;
     onOpenWhatsNew: () => void;
+    onOpenSyncPage: (page: SettingsSyncPage) => void;
     expandedReleaseKeys: Record<string, boolean>;
     onToggleReleaseNotes: (releaseKey: string) => void;
   },
@@ -2390,7 +2411,13 @@ function renderDetailScreen(
         />
       );
     case "sync":
-      return <SyncSection showToast={props.showToast} />;
+      return (
+        <SyncSection
+          showToast={props.showToast}
+          syncPage={navigation.syncPage}
+          onOpenSyncPage={props.onOpenSyncPage}
+        />
+      );
     case "reminders":
       return <RemindersSection {...props} />;
     case "interaction":
@@ -2669,7 +2696,13 @@ export function SettingsSheet({
       Keyboard.dismiss();
       setOpenPicker(null);
       setRouteDirection("back");
-      prepareRoute(navigation.page === "whats-new" ? "detail-about-root" : "list");
+      prepareRoute(
+        navigation.page === "whats-new"
+          ? "detail-about-root"
+          : navigation.syncPage
+            ? "detail-sync-root"
+            : "list",
+      );
       dispatchNavigation({ type: "back" });
       return;
     }
@@ -2689,6 +2722,16 @@ export function SettingsSheet({
     prepareRoute("detail-about-whats-new");
     dispatchNavigation({ type: "openWhatsNew" });
   }, [prepareRoute]);
+
+  const handleOpenSyncPage = useCallback(
+    (page: SettingsSyncPage) => {
+      Keyboard.dismiss();
+      setRouteDirection("forward");
+      prepareRoute(`detail-sync-${page}`);
+      dispatchNavigation({ type: "openSyncPage", page });
+    },
+    [prepareRoute],
+  );
 
   const handleToggleReleaseNotes = useCallback((releaseKey: string) => {
     setExpandedReleaseKeys((current) => ({
@@ -2913,9 +2956,11 @@ export function SettingsSheet({
     navigation.screen === "detail" && navigation.page === "whats-new";
   const headerTitle = isWhatsNewPage
     ? "What's new"
-    : navigation.screen === "detail"
-      ? SETTINGS_CATEGORY_META[navigation.category].title
-      : "Settings";
+    : navigation.screen === "detail" && navigation.syncPage
+      ? SYNC_PAGE_TITLES[navigation.syncPage]
+      : navigation.screen === "detail"
+        ? SETTINGS_CATEGORY_META[navigation.category].title
+        : "Settings";
   const HeaderMarkIcon = isWhatsNewPage
     ? WhatsNewIcon
     : navigation.screen === "detail"
@@ -3090,6 +3135,7 @@ export function SettingsSheet({
                 onWipeLocalData: () => void handleWipeLocalData(),
                 mobileRelease,
                 onOpenWhatsNew: handleOpenWhatsNew,
+                onOpenSyncPage: handleOpenSyncPage,
                 expandedReleaseKeys,
                 onToggleReleaseNotes: handleToggleReleaseNotes,
               })

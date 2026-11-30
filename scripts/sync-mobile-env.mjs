@@ -33,20 +33,27 @@ try {
   // first-time generation
 }
 
-const convexUrl = env.get("VITE_CONVEX_URL") ?? "";
-const convexSiteUrl = env.get("VITE_CONVEX_SITE_URL") ?? convexUrl.replace(".convex.cloud", ".convex.site");
+// Values already set in apps/mobile/.env.local win over the root .env.local,
+// so a hand-picked backend (for example prod) survives every sync.
+const keepExisting = (key, fallback) => existingTarget.get(key) || fallback;
+
+const rootConvexUrl = env.get("VITE_CONVEX_URL") ?? "";
+const convexUrl = keepExisting("EXPO_PUBLIC_CONVEX_URL", rootConvexUrl);
+// The site URL follows whichever Convex URL is kept, so a hand-picked mobile
+// backend never pairs with the root deployment's HTTP routes.
+const convexSiteUrl =
+  existingTarget.get("EXPO_PUBLIC_CONVEX_SITE_URL") ||
+  (existingTarget.get("EXPO_PUBLIC_CONVEX_URL")
+    ? convexUrl.replace(".convex.cloud", ".convex.site")
+    : (env.get("VITE_CONVEX_SITE_URL") ?? rootConvexUrl.replace(".convex.cloud", ".convex.site")));
 const googleWebClientId = env.get("VITE_GOOGLE_CLIENT_ID") ?? "";
-const existingAndroidClientId = existingTarget.get("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID") ?? "";
-const existingIosClientId = existingTarget.get("EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID") ?? "";
-const googleAndroidClientId = existingAndroidClientId || googleWebClientId;
-const googleIosClientId = existingIosClientId || googleWebClientId;
 
 const output = [
   `EXPO_PUBLIC_CONVEX_URL=${convexUrl}`,
   `EXPO_PUBLIC_CONVEX_SITE_URL=${convexSiteUrl}`,
   `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=${googleWebClientId}`,
-  `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID=${googleAndroidClientId}`,
-  `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=${googleIosClientId}`,
+  `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID=${keepExisting("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID", googleWebClientId)}`,
+  `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=${keepExisting("EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID", googleWebClientId)}`,
   "",
 ].join("\n");
 

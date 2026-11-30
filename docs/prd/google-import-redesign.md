@@ -40,9 +40,10 @@ Treat Google as a source the user imports from by hand, not a sync.
 
 ## Gmail Heuristics
 
-- Query: `in:inbox newer_than:7d -category:promotions -category:social -category:forums -from:me`. At most 100 messages and 50 threads per account. Only the latest message of each thread is read, with quoted text stripped.
-- Rule A: a date between today and 60 days out, plus a deadline signal (`due`, `deadline`, `by`, `rsvp`, `expires`, `payment`, `invoice`, `renew`, `action required`, and similar). Bulk mail is dropped unless the signal is a bill or expiry.
-- Rule B (goes to Inbox): an explicit request such as "please confirm", sent directly to the user and not bulk.
+- Query: `in:inbox newer_than:7d -from:me`, with no category filters, because course and mailing-list mail (Forums, Promotions) carries real deadlines. At most 100 messages and 100 threads per account. Only the latest message of each thread is read, with quoted text stripped.
+- Rule A: any real date between today and 60 days out. A date next to a deadline signal (`due`, `deadline`, `by`, `rsvp`, `expires`, `payment`, `invoice`, `renew`, `action required`, and similar) wins over other dates. Numeric dates are read day-first (`05/12` is 5 December). Loose matches without a day, month, or weekday (for example "the Week" in "Week 8") are ignored.
+- Rule B (goes to Inbox): an explicit request such as "please confirm".
+- Nothing is dropped for being bulk mail. Bulk mail is labelled "From a mailing list" in the reasons so the user decides in review. Add filters later only where they clearly help.
 - Stored per candidate: the title (subject with Re:/Fwd: stripped), the deadline, the sender, a link to the thread, a snippet of up to 300 characters, and the reasons it matched. Full bodies are not stored.
 
 ## Rollout

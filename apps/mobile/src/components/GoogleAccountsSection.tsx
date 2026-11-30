@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from "react-native";
+import { BlurTargetView, BlurView } from "expo-blur";
 import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
@@ -19,26 +20,55 @@ import {
 } from "../lib/googleLink";
 import { calendarCount } from "../lib/calendarImport";
 import { describeScanResult, gmailAccountCount, lastRunLabel, scanArgs, scanLabel } from "../lib/gmailReview";
-import GoogleIconAsset from "../assets/icons/provider-google.svg";
 import { CalendarImportSheet, type CalendarImportRequest } from "./CalendarImportSheet";
+import type { SettingsSyncPage } from "../lib/settingsNavigation";
+import CalendarAsset from "../assets/icons/sync-calendar.svg";
+import GmailAsset from "../assets/icons/sync-gmail.svg";
+import GoogleAsset from "../assets/icons/sync-google.svg";
 import {
   CalendarIcon,
   CheckIcon,
+  ClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  InfoCircleIcon,
+  GoogleGlyphIcon,
   MailIcon,
   PlusIcon,
-  UnlinkIcon,
 } from "./UiIcons";
 
 type ShowToast = (next: { kind: "error" | "info"; message: string }) => void;
 
+// Each Sync page is its own Settings route, so this component remounts on
+// every navigation. Scan state lives outside it: a scan started on the Gmail
+// page keeps reporting on the overview, and a second tap cannot start another.
+type ScanState = { scanning: boolean; message: string | null };
+let scanState: ScanState = { scanning: false, message: null };
+const scanListeners = new Set<() => void>();
+function setScanState(next: ScanState) {
+  scanState = next;
+  scanListeners.forEach((listener) => listener());
+}
+function subscribeScan(listener: () => void) {
+  scanListeners.add(listener);
+  return () => {
+    scanListeners.delete(listener);
+  };
+}
+const getScanState = () => scanState;
+
 type Props = {
   showToast: ShowToast;
-  /** Rendered between the import card and the accounts card. */
+  /** Which Sync page to show. "overview" lists the sources and links to the rest. */
+  view: "overview" | SettingsSyncPage;
+  onOpenView: (page: SettingsSyncPage) => void;
+  /** Mail waiting for review; shown on the Gmail page only. */
   review?: ReactNode;
 };
+
+const RANGE_OPTIONS: { value: CalendarImportRequest["range"]; label: string; Icon: typeof ClockIcon }[] = [
+  { value: "today", label: "Today", Icon: ClockIcon },
+  { value: "week", label: "Next 7 days", Icon: CalendarIcon },
+];
 
 type CalendarOption = { id: string; summary: string; primary: boolean; selected: boolean };
 
@@ -67,17 +97,23 @@ function accessLabel(capabilities: readonly GoogleCapability[]): string {
 }
 
 /**
- * Settings → Sync. Three cards in the settings card style: import actions
- * (Calendar, Gmail), mail waiting for review (passed in as `review`), and the
- * Google accounts linked as import sources (separate from the Pravah sign-in).
+ * Settings → Sync. The overview lists Calendar, Gmail and Google accounts as
+ * rows; each row opens its own sub-page (`view`). Each page is a separate
+ * route, so state that must outlive navigation (the Gmail scan) is kept at
+ * module level.
  * Linking runs through Google's consent page in the browser; the account list
  * is a reactive query, so it updates on its own when that flow finishes.
  */
-export function GoogleAccountsSection({ showToast, review }: Props) {
+export function GoogleAccountsSection({ showToast, review, view, onOpenView }: Props) {
   // Skip while signed out so a session ending under an open Settings sheet
   // does not throw from the query.
   const { isAuthenticated } = useConvexAuth();
   const data = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
+  // Same arguments as GmailReviewSection, so both share one subscription.
+  const pendingReview = useQuery(
+    api.sync.listReviewQueue,
+    isAuthenticated ? { status: "pending", provider: "gmail", limit: 25 } : "skip"
+  );
   const createLinkUrl = useAction(api.googleAccounts.createLinkUrl);
   const [chooserOpen, setChooserOpen] = useState(false);
   const [chosen, setChosen] = useState<GoogleCapability[]>(["calendar", "gmail"]);
@@ -86,8 +122,8 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
   const [importRequest, setImportRequest] = useState<CalendarImportRequest | null>(null);
   const importSeq = useRef(0);
   const scanMail = useAction(api.gmailScan.scan);
-  const [scanning, setScanning] = useState(false);
-  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const { scanning, message: scanMessage } = useSyncExternalStore(subscribeScan, getScanState);
+  const [range, setRange] = useState<CalendarImportRequest["range"]>("today");
 
   const startLink = useCallback(
     async (capabilities: GoogleCapability[], accountId?: Id<"googleAccounts">) => {
@@ -114,31 +150,35 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
   const mailAccounts = gmailAccountCount(accounts);
   const lastImportAt = latest(accounts, (account) => account.lastCalendarImportAt);
   const lastScanAt = latest(accounts, (account) => account.lastGmailScanAt);
+  // Mail already waiting for review stays reachable after its account loses
+  // Gmail access or is unlinked; only scanning needs a Gmail account.
+  const reviewCount = pendingReview?.length ?? 0;
+  const showGmail = mailAccounts > 0 || reviewCount > 0;
+  const reviewHelp = reviewCount === 1 ? "1 email to review" : `${reviewCount} emails to review`;
 
   // Settings is a full-screen modal, so the result shows in the Gmail row
   // instead of in an app toast hidden behind it.
   const startScan = async () => {
-    if (scanning) return;
-    setScanning(true);
-    setScanMessage(null);
+    if (getScanState().scanning) return;
+    setScanState({ scanning: true, message: null });
     haptic.selection();
+    let message: string;
     try {
       const result = await scanMail(scanArgs());
-      setScanMessage(describeScanResult(result));
+      message = describeScanResult(result);
       if (result.added > 0) haptic.success();
     } catch (error) {
       mobileLogger.warn("gmail_scan_failed", { errorType: classifyError(error) });
-      setScanMessage(serverErrorMessage(error, "Could not scan mail. Try again."));
+      message = serverErrorMessage(error, "Could not scan mail. Try again.");
       haptic.error();
-    } finally {
-      setScanning(false);
     }
+    setScanState({ scanning: false, message });
   };
 
-  const openImport = (range: CalendarImportRequest["range"]) => {
+  const openImport = (requested: CalendarImportRequest["range"]) => {
     importSeq.current += 1;
     haptic.selection();
-    setImportRequest({ id: importSeq.current, range });
+    setImportRequest({ id: importSeq.current, range: requested });
   };
 
   const openChooser = () => {
@@ -182,13 +222,26 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
     );
   }
 
-  if (accounts.length === 0) {
+  if (accounts.length === 0 && view !== "gmail") {
     return (
       <>
         <View style={styles.card}>
+          {view === "overview" && reviewCount > 0 ? (
+            <>
+              <View style={styles.block}>
+                <SyncNavRow
+                  icon={<GmailAsset color={colors.textPrimary} width={18} height={18} />}
+                  label="Gmail"
+                  help={reviewHelp}
+                  onPress={() => onOpenView("gmail")}
+                />
+              </View>
+              <View style={styles.divider} />
+            </>
+          ) : null}
           <View style={styles.row}>
             <View style={styles.iconWrap}>
-              <GoogleIconAsset width={18} height={18} />
+              <GoogleAsset color={colors.textPrimary} width={18} height={18} />
             </View>
             <View style={styles.copy}>
               <Text style={styles.label}>Import from Google</Text>
@@ -198,14 +251,6 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
               </Text>
             </View>
           </View>
-          {data.legacyIntegration ? (
-            <View style={styles.hintRow}>
-              <InfoCircleIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
-              <Text style={styles.hintText}>
-                Tasks from the old Google sync stay where they are. Link an account to import again.
-              </Text>
-            </View>
-          ) : null}
           {chooser ? (
             <>
               <View style={styles.divider} />
@@ -218,8 +263,180 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
               accessibilityLabel="Continue with Google"
               style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
             >
-              <GoogleIconAsset width={16} height={16} />
+              <GoogleGlyphIcon color={colors.textPrimary} size={16} strokeWidth={1.8} />
               <Text style={[styles.softButtonText, styles.strong]}>Continue with Google</Text>
+            </Pressable>
+          )}
+        </View>
+        {importSheet}
+      </>
+    );
+  }
+
+  const calendarHelp = !accounts.some((account) => account.capabilities.includes("calendar") && account.status === "active")
+    ? "Reconnect your account to import events"
+    : calendars === 0
+      ? "Choose calendars on the Accounts page"
+      : (lastRunLabel("Imported", lastImportAt) ?? "Events you pick become tasks");
+  const gmailHelp =
+    mailAccounts === 0
+      ? reviewHelp
+      : (scanMessage ?? scanLabel(lastScanAt) ?? "Finds mail with a deadline or a request");
+  const accountsHelp = accounts.length === 1 ? "1 linked" : `${accounts.length} linked`;
+
+  if (view === "overview") {
+    return (
+      <>
+        <View style={styles.card}>
+          {hasCalendar ? (
+            <View style={styles.block}>
+              <SyncNavRow
+                icon={<CalendarAsset color={colors.textPrimary} width={18} height={18} />}
+                label="Calendar"
+                help={calendarHelp}
+                onPress={() => onOpenView("calendar")}
+              />
+            </View>
+          ) : null}
+          {hasCalendar && showGmail ? <View style={styles.divider} /> : null}
+          {showGmail ? (
+            <View style={styles.block}>
+              <SyncNavRow
+                icon={<GmailAsset color={colors.textPrimary} width={18} height={18} />}
+                label="Gmail"
+                help={gmailHelp}
+                onPress={() => onOpenView("gmail")}
+              />
+            </View>
+          ) : null}
+          {hasCalendar || showGmail ? <View style={styles.divider} /> : null}
+          <View style={styles.block}>
+            <SyncNavRow
+              icon={<GoogleAsset color={colors.textPrimary} width={18} height={18} />}
+              label="Google accounts"
+              help={accountsHelp}
+              onPress={() => onOpenView("accounts")}
+            />
+          </View>
+        </View>
+        {importSheet}
+      </>
+    );
+  }
+
+  if (view === "calendar") {
+    return (
+      <>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={styles.iconWrap}>
+              <CalendarAsset color={colors.textPrimary} width={18} height={18} />
+            </View>
+            <View style={styles.copy}>
+              <Text style={styles.label}>Calendar</Text>
+              <Text style={styles.help}>{calendarHelp}</Text>
+            </View>
+          </View>
+          {calendars > 0 ? (
+            <>
+              <View style={styles.segmented} accessibilityRole="radiogroup">
+                {RANGE_OPTIONS.map((option) => {
+                  const selected = range === option.value;
+                  const { Icon } = option;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      onPress={() => {
+                        haptic.selection();
+                        setRange(option.value);
+                      }}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={option.label}
+                      style={({ pressed }) => [
+                        styles.segment,
+                        selected && styles.segmentSelected,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Icon size={15} strokeWidth={1.8} color={selected ? colors.textInverse : colors.textPrimary} />
+                      <Text style={[styles.segmentText, selected && styles.segmentTextSelected]}>
+                        {option.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Pressable
+                onPress={() => openImport(range)}
+                accessibilityRole="button"
+                accessibilityLabel={range === "today" ? "Preview today's events" : "Preview the next 7 days of events"}
+                style={({ pressed }) => [styles.accentButton, styles.fullButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.accentButtonText}>
+                  {range === "today" ? "Preview today's events" : "Preview next 7 days"}
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <Pressable
+              onPress={() => onOpenView("accounts")}
+              accessibilityRole="button"
+              accessibilityLabel="Open Google accounts"
+              style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
+            >
+              <Text style={[styles.softButtonText, styles.strong]}>Open Google accounts</Text>
+            </Pressable>
+          )}
+        </View>
+        {importSheet}
+      </>
+    );
+  }
+
+  if (view === "gmail") {
+    return (
+      <>
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={styles.iconWrap}>
+              <GmailAsset color={colors.textPrimary} width={18} height={18} />
+            </View>
+            <View style={styles.copy}>
+              <Text style={styles.label}>Gmail</Text>
+              <Text style={styles.help} accessibilityLiveRegion="polite">
+                {mailAccounts > 0 ? gmailHelp : "Link an account with Gmail access to scan mail"}
+              </Text>
+            </View>
+          </View>
+          {mailAccounts > 0 ? (
+            <Pressable
+              onPress={() => void startScan()}
+              disabled={scanning}
+              accessibilityRole="button"
+              accessibilityLabel="Scan the last 7 days of mail for tasks"
+              style={({ pressed }) => [
+                styles.accentButton,
+                styles.fullButton,
+                pressed && styles.pressed,
+                scanning && styles.disabled,
+              ]}
+            >
+              {scanning ? (
+                <ActivityIndicator color={colors.textInverse} size="small" style={styles.buttonSpinner} />
+              ) : (
+                <MailIcon color={colors.textInverse} size={15} strokeWidth={1.8} />
+              )}
+              <Text style={styles.accentButtonText}>{scanning ? "Scanning…" : "Scan last 7 days"}</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => onOpenView("accounts")}
+              accessibilityRole="button"
+              accessibilityLabel="Open Google accounts"
+              style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
+            >
+              <Text style={[styles.softButtonText, styles.strong]}>Open Google accounts</Text>
             </Pressable>
           )}
         </View>
@@ -229,89 +446,8 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
     );
   }
 
-  const calendarHelp = !accounts.some((account) => account.capabilities.includes("calendar") && account.status === "active")
-    ? "Reconnect your account to import events"
-    : calendars === 0
-      ? "Choose calendars under your account below"
-      : (lastRunLabel("Imported", lastImportAt) ?? "Events you pick become tasks");
-  const gmailHelp = scanMessage ?? scanLabel(lastScanAt) ?? "Finds mail with a deadline or a request";
-
   return (
     <>
-      {hasCalendar || mailAccounts > 0 ? (
-        <View style={styles.card}>
-          {hasCalendar ? (
-            <View style={styles.block}>
-              <View style={styles.row}>
-                <View style={styles.iconWrap}>
-                  <CalendarIcon color={colors.textSecondary} size={18} strokeWidth={1.8} />
-                </View>
-                <View style={styles.copy}>
-                  <Text style={styles.label}>Calendar</Text>
-                  <Text style={styles.help}>{calendarHelp}</Text>
-                </View>
-              </View>
-              {calendars > 0 ? (
-                <View style={styles.actionRow}>
-                  <Pressable
-                    onPress={() => openImport("today")}
-                    accessibilityRole="button"
-                    accessibilityLabel="Import today's events"
-                    style={({ pressed }) => [styles.solidButton, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.solidButtonText}>Today</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => openImport("week")}
-                    accessibilityRole="button"
-                    accessibilityLabel="Import the next 7 days of events"
-                    style={({ pressed }) => [styles.softButton, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.softButtonText}>Next 7 days</Text>
-                  </Pressable>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-
-          {hasCalendar && mailAccounts > 0 ? <View style={styles.divider} /> : null}
-
-          {mailAccounts > 0 ? (
-            <View style={styles.block}>
-              <View style={styles.row}>
-                <View style={styles.iconWrap}>
-                  <MailIcon color={colors.textSecondary} size={18} strokeWidth={1.8} />
-                </View>
-                <View style={styles.copy}>
-                  <Text style={styles.label}>Gmail</Text>
-                  <Text style={styles.help} accessibilityLiveRegion="polite">
-                    {gmailHelp}
-                  </Text>
-                </View>
-              </View>
-              <View style={styles.actionRow}>
-                <Pressable
-                  onPress={() => void startScan()}
-                  disabled={scanning}
-                  accessibilityRole="button"
-                  accessibilityLabel="Scan the last 7 days of mail for tasks"
-                  style={({ pressed }) => [styles.softButton, pressed && styles.pressed, scanning && styles.disabled]}
-                >
-                  {scanning ? (
-                    <ActivityIndicator color={colors.textPrimary} size="small" style={styles.buttonSpinner} />
-                  ) : (
-                    <MailIcon color={colors.textPrimary} size={15} strokeWidth={1.8} />
-                  )}
-                  <Text style={styles.softButtonText}>{scanning ? "Scanning…" : "Scan last 7 days"}</Text>
-                </Pressable>
-              </View>
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-
-      {review}
-
       <View style={styles.card}>
         {accounts.map((account, index) => (
           <View key={account._id} style={styles.block}>
@@ -334,16 +470,45 @@ export function GoogleAccountsSection({ showToast, review }: Props) {
             onPress={openChooser}
             accessibilityRole="button"
             accessibilityLabel="Link another Google account"
-            style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.accentButton, styles.fullButton, pressed && styles.pressed]}
           >
-            <PlusIcon color={colors.textPrimary} size={15} />
-            <Text style={styles.softButtonText}>Link another account</Text>
+            <PlusIcon color={colors.textInverse} size={15} />
+            <Text style={styles.accentButtonText}>Link another account</Text>
           </Pressable>
         )}
       </View>
-
       {importSheet}
     </>
+  );
+}
+
+function SyncNavRow({
+  icon,
+  label,
+  help,
+  onPress,
+}: {
+  icon: ReactNode;
+  label: string;
+  help: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => [styles.row, styles.rowCentered, pressed && styles.pressed]}
+    >
+      <View style={styles.iconWrap}>{icon}</View>
+      <View style={styles.copy}>
+        <Text style={styles.label}>{label}</Text>
+        <Text style={styles.help} numberOfLines={1}>
+          {help}
+        </Text>
+      </View>
+      <ChevronRightIcon color={colors.textMuted} size={18} />
+    </Pressable>
   );
 }
 
@@ -410,12 +575,70 @@ function LinkChooser({
           {opening ? (
             <ActivityIndicator color={colors.textPrimary} size="small" style={styles.buttonSpinner} />
           ) : (
-            <GoogleIconAsset width={16} height={16} />
+            <GoogleGlyphIcon color={colors.textPrimary} size={16} strokeWidth={1.8} />
           )}
           <Text style={[styles.softButtonText, styles.strong]}>Continue with Google</Text>
         </Pressable>
       </View>
     </View>
+  );
+}
+
+const SCRAMBLE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+
+/** Same scramble T3 Code uses for hidden emails: a seeded hash replaces letters and digits, keeping @ . - _ so the shape stays. */
+function scrambleEmail(value: string): string {
+  let seed = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    seed ^= value.charCodeAt(i);
+    seed = Math.imul(seed, 16777619);
+  }
+  const next = () => {
+    seed = Math.imul(seed ^ (seed >>> 13), 2246822507);
+    seed = Math.imul(seed ^ (seed >>> 16), 3266489909);
+    return SCRAMBLE_ALPHABET[Math.abs(seed) % SCRAMBLE_ALPHABET.length] ?? "x";
+  };
+  return Array.from(value, (char) => (char === "@" || char === "." || char === "-" || char === "_" ? char : next())).join("");
+}
+
+/** Email shown blurred until the user taps it. */
+function PrivateEmail({ value, style }: { value: string; style: StyleProp<TextStyle> }) {
+  const [revealed, setRevealed] = useState(false);
+  const blurTarget = useRef<View>(null);
+
+  const handlePress = () => {
+    haptic.selection();
+    setRevealed((current) => !current);
+  };
+
+  return (
+    <Pressable
+      onPress={handlePress}
+      accessibilityRole="button"
+      accessibilityLabel={revealed ? value : "Hidden email address, tap to show"}
+    >
+      <View style={styles.privateWrap}>
+        <BlurTargetView ref={blurTarget}>
+          {/* Background must live inside the target: Android only snapshots the target's children,
+              and fills anything else with the window background, which is dark. */}
+          <View style={styles.privateTarget}>
+            <Text style={style} numberOfLines={1}>
+              {revealed ? value : scrambleEmail(value)}
+            </Text>
+          </View>
+        </BlurTargetView>
+        {revealed ? null : (
+          <BlurView
+            blurTarget={blurTarget}
+            blurMethod="dimezisBlurView"
+            intensity={10}
+            tint="default"
+            pointerEvents="none"
+            style={StyleSheet.absoluteFill}
+          />
+        )}
+      </View>
+    </Pressable>
   );
 }
 
@@ -439,30 +662,39 @@ function AccountRow({
 
   return (
     <View style={styles.block}>
-      <Pressable
-        onPress={onToggleExpanded}
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        accessibilityLabel={`${account.email}, ${expanded ? "hide" : "show"} options`}
-        style={({ pressed }) => [styles.row, styles.rowCentered, pressed && styles.pressed]}
-      >
-        <View style={styles.iconWrap}>
-          <GoogleIconAsset width={18} height={18} />
-        </View>
-        <View style={styles.copy}>
-          <Text style={styles.label} numberOfLines={1}>
-            {account.email}
-          </Text>
-          <Text style={[styles.help, needsReconnect && styles.warningText]} numberOfLines={1}>
-            {needsReconnect ? "Google access expired" : accessLabel(account.capabilities)}
-          </Text>
-        </View>
-        {expanded ? (
-          <ChevronDownIcon color={colors.textMuted} size={18} />
-        ) : (
-          <ChevronRightIcon color={colors.textMuted} size={18} />
-        )}
-      </Pressable>
+      <View style={[styles.row, styles.rowCentered]}>
+        <Pressable
+          onPress={onToggleExpanded}
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={`${account.email}, ${expanded ? "hide" : "show"} options`}
+          style={({ pressed }) => [styles.accountTap, pressed && styles.pressed]}
+        >
+          <View style={styles.iconWrap}>
+            <GoogleAsset color={colors.textPrimary} width={18} height={18} />
+          </View>
+          <View style={styles.copy}>
+            <PrivateEmail value={account.email} style={styles.label} />
+            <Text style={[styles.help, needsReconnect && styles.warningText]} numberOfLines={1}>
+              {needsReconnect ? "Google access expired" : accessLabel(account.capabilities)}
+            </Text>
+          </View>
+        </Pressable>
+        <UnlinkAction account={account} showToast={showToast} />
+        <Pressable
+          onPress={onToggleExpanded}
+          accessibilityRole="button"
+          accessible={false}
+          hitSlop={12}
+          style={({ pressed }) => [styles.chevronTap, pressed && styles.pressed]}
+        >
+          {expanded ? (
+            <ChevronDownIcon color={colors.textMuted} size={18} />
+          ) : (
+            <ChevronRightIcon color={colors.textMuted} size={18} />
+          )}
+        </Pressable>
+      </View>
 
       {needsReconnect ? (
         <Pressable
@@ -472,7 +704,7 @@ function AccountRow({
           accessibilityLabel={`Reconnect ${account.email}`}
           style={({ pressed }) => [styles.softButton, styles.endButton, pressed && styles.pressed]}
         >
-          <GoogleIconAsset width={16} height={16} />
+          <GoogleGlyphIcon color={colors.textPrimary} size={16} strokeWidth={1.8} />
           <Text style={[styles.softButtonText, styles.strong]}>Reconnect</Text>
         </Pressable>
       ) : null}
@@ -490,23 +722,10 @@ function AccountRow({
   );
 }
 
-function AccountDetail({
-  account,
-  missing,
-  onAddAccess,
-  linkBusy,
-  showToast,
-}: {
-  account: Account;
-  missing: GoogleCapability[];
-  onAddAccess: (capability: GoogleCapability) => void;
-  linkBusy: boolean;
-  showToast: ShowToast;
-}) {
+function UnlinkAction({ account, showToast }: { account: Account; showToast: ShowToast }) {
   const confirm = useConfirm();
   const unlink = useAction(api.googleAccounts.unlink);
   const [unlinking, setUnlinking] = useState(false);
-  const canReadCalendar = account.capabilities.includes("calendar") && account.status === "active";
 
   const handleUnlink = async () => {
     const ok = await confirm({
@@ -530,38 +749,59 @@ function AccountDetail({
   };
 
   return (
+    <Pressable
+      onPress={() => void handleUnlink()}
+      disabled={unlinking}
+      accessibilityRole="button"
+      accessibilityLabel={`Unlink ${account.email}`}
+      hitSlop={8}
+      style={({ pressed }) => [styles.unlinkButton, pressed && styles.pressed, unlinking && styles.disabled]}
+    >
+      {unlinking ? (
+        <ActivityIndicator color={colors.accent} size="small" />
+      ) : (
+        <Text style={styles.unlinkText}>Unlink</Text>
+      )}
+    </Pressable>
+  );
+}
+
+function AccountDetail({
+  account,
+  missing,
+  onAddAccess,
+  linkBusy,
+  showToast,
+}: {
+  account: Account;
+  missing: GoogleCapability[];
+  onAddAccess: (capability: GoogleCapability) => void;
+  linkBusy: boolean;
+  showToast: ShowToast;
+}) {
+  const canReadCalendar = account.capabilities.includes("calendar") && account.status === "active";
+
+  return (
     <View style={styles.detail}>
       {canReadCalendar ? (
         <CalendarChecklist accountId={account._id} selectedIds={account.calendarIds} showToast={showToast} />
       ) : null}
-      <View style={styles.actionRow}>
-        {missing.map((capability) => (
-          <Pressable
-            key={capability}
-            onPress={() => onAddAccess(capability)}
-            disabled={linkBusy}
-            accessibilityRole="button"
-            style={({ pressed }) => [styles.softButton, pressed && styles.pressed, linkBusy && styles.disabled]}
-          >
-            <CapabilityIcon capability={capability} color={colors.textPrimary} size={15} />
-            <Text style={styles.softButtonText}>Add {capabilityLabel(capability)}</Text>
-          </Pressable>
-        ))}
-        <Pressable
-          onPress={() => void handleUnlink()}
-          disabled={unlinking}
-          accessibilityRole="button"
-          accessibilityLabel={`Unlink ${account.email}`}
-          style={({ pressed }) => [styles.softButton, pressed && styles.pressed, unlinking && styles.disabled]}
-        >
-          {unlinking ? (
-            <ActivityIndicator color={colors.error} size="small" style={styles.buttonSpinner} />
-          ) : (
-            <UnlinkIcon color={colors.error} size={15} />
-          )}
-          <Text style={[styles.softButtonText, styles.dangerText]}>Unlink</Text>
-        </Pressable>
-      </View>
+      {missing.length > 0 ? (
+        <View style={styles.actionRow}>
+          {missing.map((capability) => (
+            <Pressable
+              key={capability}
+              onPress={() => onAddAccess(capability)}
+              disabled={linkBusy}
+              accessibilityRole="button"
+              style={({ pressed }) => [styles.softButton, pressed && styles.pressed, linkBusy && styles.disabled]}
+            >
+              <CapabilityIcon capability={capability} color={colors.textPrimary} size={15} />
+              <Text style={styles.softButtonText}>Add {capabilityLabel(capability)}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -633,23 +873,29 @@ function CalendarChecklist({
       <Text style={styles.detailTitle}>Calendars to import</Text>
       {calendars.map((calendar) => {
         const checked = isCalendarSelected(selection, calendar);
+        // Google names the primary calendar after the account email; show it as "Primary" instead.
+        const label = calendar.primary ? "Primary" : calendar.summary;
+        const isEmail = label.includes("@");
         return (
           <Pressable
             key={calendar.id}
             onPress={() => void handleToggle(calendar)}
             accessibilityRole="checkbox"
             accessibilityState={{ checked }}
-            accessibilityLabel={`${calendar.summary}${calendar.primary ? ", primary" : ""}`}
+            accessibilityLabel={label}
             style={({ pressed }) => [styles.checkRow, pressed && styles.pressed]}
           >
-            <View style={[styles.checkbox, checked && styles.checkboxChecked]}>
+            <View style={[styles.checkbox, checked && styles.checkboxAccent]}>
               {checked ? <CheckIcon color={colors.textInverse} size={14} /> : null}
             </View>
             <View style={styles.copy}>
-              <Text style={styles.checkLabel} numberOfLines={1}>
-                {calendar.summary}
-              </Text>
-              {calendar.primary ? <Text style={styles.help}>Primary</Text> : null}
+              {isEmail ? (
+                <PrivateEmail value={label} style={styles.checkLabel} />
+              ) : (
+                <Text style={styles.checkLabel} numberOfLines={1}>
+                  {label}
+                </Text>
+              )}
             </View>
           </Pressable>
         );
@@ -719,18 +965,6 @@ const styles = createThemedStyles({
   warningText: {
     color: colors.warning,
   },
-  hintRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 6,
-  },
-  hintText: {
-    ...typography.bodyMd,
-    color: colors.textMuted,
-    flex: 1,
-    lineHeight: 18,
-    marginTop: -2,
-  },
   actionRow: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -750,6 +984,21 @@ const styles = createThemedStyles({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
   },
+  accentButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+    backgroundColor: colors.accent,
+  },
+  accentButtonText: {
+    ...typography.bodyMd,
+    fontFamily: "Geist_600SemiBold",
+    color: colors.textInverse,
+  },
   endButton: {
     alignSelf: "flex-end",
   },
@@ -763,18 +1012,36 @@ const styles = createThemedStyles({
   dangerText: {
     color: colors.error,
   },
-  solidButton: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+  fullButton: {
+    alignSelf: "stretch",
+    minHeight: 44,
+  },
+  segmented: {
+    flexDirection: "row",
+    gap: 4,
+    padding: 3,
     borderRadius: radii.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.textPrimary,
-    backgroundColor: colors.textPrimary,
+    borderColor: colors.border,
+    backgroundColor: colors.bgSurface,
   },
-  solidButtonText: {
+  segment: {
+    flex: 1,
+    minHeight: 36,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    borderRadius: radii.sm,
+  },
+  segmentSelected: {
+    backgroundColor: colors.accent,
+  },
+  segmentText: {
     ...typography.bodyMd,
+    color: colors.textPrimary,
+  },
+  segmentTextSelected: {
     fontFamily: "Geist_600SemiBold",
     color: colors.textInverse,
   },
@@ -801,12 +1068,45 @@ const styles = createThemedStyles({
   calendarList: {
     gap: 2,
   },
+  privateWrap: {
+    maxWidth: "100%",
+    alignSelf: "flex-start",
+    overflow: "hidden",
+    borderRadius: radii.sm,
+  },
+  // Card-coloured backdrop captured with the text, so the blur averages to the card colour.
+  privateTarget: {
+    backgroundColor: colors.bgCard,
+    paddingHorizontal: 4,
+  },
   checkRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
     minHeight: 44,
     paddingVertical: spacing.xs,
+  },
+  checkboxAccent: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  accountTap: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+  },
+  chevronTap: {
+    padding: spacing.xs,
+  },
+  unlinkButton: {
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xs,
+  },
+  unlinkText: {
+    ...typography.bodyMd,
+    fontFamily: "Geist_600SemiBold",
+    color: colors.accent,
   },
   checkLabel: {
     ...typography.bodyMd,
