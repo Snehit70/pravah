@@ -9,13 +9,22 @@ export type SettingsCategoryKey =
   | "account"
   | "about";
 
+/** Sub-pages under Settings → Sync. The Sync overview itself has no sub-page. */
+export type SettingsSyncPage = "calendar" | "gmail" | "accounts";
+
 export type SettingsNavigationState =
   | { screen: "list" }
-  | { screen: "detail"; category: SettingsCategoryKey; page?: "whats-new" };
+  | {
+      screen: "detail";
+      category: SettingsCategoryKey;
+      page?: "whats-new";
+      syncPage?: SettingsSyncPage;
+    };
 
 export type SettingsNavigationAction =
   | { type: "open"; category: SettingsCategoryKey }
   | { type: "openWhatsNew" }
+  | { type: "openSyncPage"; page: SettingsSyncPage }
   | { type: "back" }
   | { type: "reset" };
 
@@ -132,9 +141,12 @@ export function settingsNavigationReducer(
       return { screen: "detail", category: action.category };
     case "openWhatsNew":
       return { screen: "detail", category: "about", page: "whats-new" };
+    case "openSyncPage":
+      return { screen: "detail", category: "sync", syncPage: action.page };
     case "back":
       if (state.screen === "list") return state;
       if (state.page === "whats-new") return { screen: "detail", category: "about" };
+      if (state.syncPage) return { screen: "detail", category: "sync" };
       return INITIAL_SETTINGS_NAVIGATION;
     case "reset":
       return INITIAL_SETTINGS_NAVIGATION;

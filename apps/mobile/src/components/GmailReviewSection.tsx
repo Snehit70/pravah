@@ -22,6 +22,7 @@ import {
   type ReviewChoice,
 } from "../lib/gmailReview";
 import { ArrowUpRightIcon, LedgerCheckIcon } from "./UiIcons";
+import EmptyMailboxArt from "../assets/icons/empty-mailbox.svg";
 
 type ReviewItem = Doc<"reviewQueue">;
 
@@ -171,76 +172,87 @@ export function GmailReviewSection() {
 
   if (empty) {
     return (
-      <View style={styles.card}>
-        <View style={styles.emptyWrap}>
-          <View style={styles.emptyIconWrap}>
-            <LedgerCheckIcon color={colors.textSecondary} size={28} />
-          </View>
-          <Text style={styles.emptyTitle}>Nothing to review.</Text>
-          <Text style={styles.emptyText}>Mail with a deadline or a request shows up here after a scan.</Text>
+      <View style={styles.section}>
+        <Text style={styles.sectionLabel}>To review</Text>
+        <View style={[styles.card, styles.emptyCard]}>
+          <EmptyMailboxArt
+            color={colors.textPrimary}
+            width={150}
+            height={110}
+            style={styles.emptyArt}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          />
+          <Text style={styles.emptyTitle}>You're all caught up</Text>
+          <Text style={styles.emptyBody}>
+            Mail that needs action shows up here.
+          </Text>
+          {outcomeRow ? (
+            <>
+              <View style={[styles.divider, styles.emptyDivider]} />
+              {outcomeRow}
+            </>
+          ) : null}
         </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionLabel}>To review</Text>
+      <View style={styles.card}>
+        <View style={styles.headerRow}>
+          <View style={styles.iconWrap}>
+            <LedgerCheckIcon color={colors.textPrimary} size={18} />
+          </View>
+          <View style={styles.headerCopy}>
+            <Text style={styles.label}>From your mail</Text>
+            <Text style={styles.help}>
+              {loading
+                ? "Loading…"
+                : items.length === 1
+                  ? "1 email waiting for review"
+                  : `${items.length} emails waiting for review`}
+            </Text>
+          </View>
+          {items.length > 1 ? (
+            <Pressable
+              onPress={() => void approve(items)}
+              disabled={anyBusy}
+              accessibilityRole="button"
+              accessibilityLabel={`Add all ${items.length} as tasks`}
+              hitSlop={6}
+              style={({ pressed }) => [styles.softButton, pressed && styles.pressed, anyBusy && styles.disabled]}
+            >
+              <Text style={styles.softButtonText}>Add all</Text>
+            </Pressable>
+          ) : null}
+        </View>
+
         {outcomeRow ? (
           <>
             <View style={styles.divider} />
             {outcomeRow}
           </>
         ) : null}
+
+        {loading ? <ActivityIndicator color={colors.textMuted} style={styles.loading} /> : null}
+
+        {items.map((item) => (
+          <Fragment key={item._id}>
+            <View style={styles.divider} />
+            <ReviewRow
+              item={item}
+              choice={choiceByItem[item._id]}
+              busy={Boolean(busy[item._id])}
+              onChoose={(choice) => setChoiceByItem((prev) => ({ ...prev, [item._id]: choice }))}
+              onApprove={() => void approve([item])}
+              onDismiss={() => void dismiss(item)}
+            />
+          </Fragment>
+        ))}
       </View>
-    );
-  }
-
-  return (
-    <View style={styles.card}>
-      <View style={styles.headerRow}>
-        <View style={styles.iconWrap}>
-          <LedgerCheckIcon color={colors.textSecondary} size={18} />
-        </View>
-        <View style={styles.headerCopy}>
-          <Text style={styles.label}>From your mail</Text>
-          <Text style={styles.help}>
-            {loading
-              ? "Loading…"
-              : items.length === 1
-                ? "1 email waiting for review"
-                : `${items.length} emails waiting for review`}
-          </Text>
-        </View>
-        {items.length > 1 ? (
-          <Pressable
-            onPress={() => void approve(items)}
-            disabled={anyBusy}
-            accessibilityRole="button"
-            accessibilityLabel={`Add all ${items.length} as tasks`}
-            hitSlop={6}
-            style={({ pressed }) => [styles.softButton, pressed && styles.pressed, anyBusy && styles.disabled]}
-          >
-            <Text style={styles.softButtonText}>Add all</Text>
-          </Pressable>
-        ) : null}
-      </View>
-
-      {outcomeRow ? (
-        <>
-          <View style={styles.divider} />
-          {outcomeRow}
-        </>
-      ) : null}
-
-      {loading ? <ActivityIndicator color={colors.textMuted} style={styles.loading} /> : null}
-
-      {items.map((item) => (
-        <Fragment key={item._id}>
-          <View style={styles.divider} />
-          <ReviewRow
-            item={item}
-            choice={choiceByItem[item._id]}
-            busy={Boolean(busy[item._id])}
-            onChoose={(choice) => setChoiceByItem((prev) => ({ ...prev, [item._id]: choice }))}
-            onApprove={() => void approve([item])}
-            onDismiss={() => void dismiss(item)}
-          />
-        </Fragment>
-      ))}
     </View>
   );
 }
@@ -362,6 +374,38 @@ const styles = createThemedStyles({
     borderColor: colors.borderSubtle,
     padding: spacing.lg,
     gap: spacing.sm,
+  },
+  section: {
+    gap: spacing.sm,
+  },
+  sectionLabel: {
+    ...typography.micro,
+    color: colors.textMuted,
+    paddingHorizontal: spacing.xs,
+  },
+  emptyCard: {
+    alignItems: "center",
+    paddingTop: spacing.xl,
+    paddingBottom: spacing.xl + spacing.sm,
+    gap: spacing.xs,
+  },
+  emptyArt: {
+    marginBottom: spacing.md,
+  },
+  emptyTitle: {
+    ...typography.title,
+    color: colors.textPrimary,
+    textAlign: "center",
+  },
+  emptyBody: {
+    ...typography.bodyMd,
+    color: colors.textMuted,
+    textAlign: "center",
+    maxWidth: 260,
+  },
+  emptyDivider: {
+    alignSelf: "stretch",
+    marginTop: spacing.md,
   },
   divider: {
     height: 1,
@@ -506,34 +550,6 @@ const styles = createThemedStyles({
   chipTextActive: {
     color: colors.textInverse,
     fontFamily: "Geist_500Medium",
-  },
-  // The app's empty state (Inbox, Completed, Goals), sized for a card.
-  emptyWrap: {
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingVertical: spacing.lg,
-    paddingHorizontal: spacing.md,
-  },
-  emptyIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: radii.full,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    marginBottom: spacing.xs,
-  },
-  emptyTitle: {
-    ...typography.headline,
-    color: colors.textPrimary,
-    textAlign: "center",
-  },
-  emptyText: {
-    ...typography.bodyMd,
-    color: colors.textSecondary,
-    textAlign: "center",
   },
   pressed: {
     opacity: 0.7,

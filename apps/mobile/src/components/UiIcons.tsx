@@ -326,6 +326,14 @@ export const MailIcon = icon(({ color, size, strokeWidth }) => (
   </Svg>
 ));
 
+// Monochrome Google "G" in the same stroke style as the other icons, so it
+// takes the theme colour instead of the brand's multi-colour logo.
+export const GoogleGlyphIcon = icon(({ color, size, strokeWidth }) => (
+  <Svg {...frame(color, size, strokeWidth)}>
+    <Path d="M17.3 6.7A7.5 7.5 0 1 0 19.5 12H12.5" />
+  </Svg>
+));
+
 export const InboxTrayIcon = icon(({ color, size, strokeWidth }) => (
   <Svg {...frame(color, size, strokeWidth)}>
     <Path d="M4.5 8.5h15l-1.35 8.25a2 2 0 0 1-1.98 1.65H7.83a2 2 0 0 1-1.98-1.65Z" />
