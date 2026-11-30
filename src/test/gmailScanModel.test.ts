@@ -59,16 +59,34 @@ describe("scoreMessage", () => {
     ).toEqual({ deadline: "2030-01-11", reasons: ['"by Friday" → Fri, Jan 11', "Sent directly to you"] });
   });
 
-  it("ignores a newsletter that mentions a due date", () => {
+  it("keeps mailing-list mail with a date and labels it", () => {
     expect(
       scoreMessage({ ...BASE, subject: "Weekly digest", body: "Your library books are due Friday.", bulk: true, sentDirectly: false })
-    ).toBeNull();
-  });
-
-  it("keeps a bill even when a mailing system sent it", () => {
+    ).toEqual({ deadline: "2030-01-11", reasons: ['"due Friday" → Fri, Jan 11', "From a mailing list"] });
     expect(
       scoreMessage({ ...BASE, subject: "Your invoice is ready", body: "Payment due January 15.", bulk: true, sentDirectly: false })
-    ).toEqual({ deadline: "2030-01-15", reasons: ['"due January 15" → Tue, Jan 15'] });
+    ).toEqual({ deadline: "2030-01-15", reasons: ['"due January 15" → Tue, Jan 15', "From a mailing list"] });
+  });
+
+  it("reads numeric dates day-first and skips loose matches like 'the Week'", () => {
+    expect(
+      scoreMessage({
+        ...BASE,
+        subject: "Machine Learning Practice - Week 8 Deadline Reminder",
+        body: "The deadline for the Week 8 Graded Assignment is 12/01/2030 23:59 Hrs.",
+        bulk: true,
+        sentDirectly: false,
+      })
+    ).toEqual({
+      deadline: "2030-01-12",
+      reasons: ['"12/01/2030" → Sat, Jan 12', 'Mentions "deadline"', "From a mailing list"],
+    });
+  });
+
+  it("prefers a date next to a deadline word over an earlier plain date", () => {
+    expect(
+      scoreMessage({ ...BASE, subject: "Plans", body: "Lunch on Friday. Submit by Jan 20.", bulk: false, sentDirectly: true })
+    ).toEqual({ deadline: "2030-01-20", reasons: ['"by Jan 20" → Sun, Jan 20', "Sent directly to you"] });
   });
 
   it("reads a deadline from the subject", () => {
@@ -83,19 +101,19 @@ describe("scoreMessage", () => {
     ).toEqual({ reasons: ['Asks: "please sign"', "Sent directly to you"] });
   });
 
-  it("skips dates without a deadline word, and dates too far out", () => {
+  it("takes a date without a deadline word, but skips dates too far out", () => {
     expect(
       scoreMessage({ ...BASE, subject: "Lunch", body: "See you on Friday!", bulk: false, sentDirectly: true })
-    ).toBeNull();
+    ).toEqual({ deadline: "2030-01-11", reasons: ['"on Friday" → Fri, Jan 11', "Sent directly to you"] });
     expect(
       scoreMessage({ ...BASE, subject: "Report", body: "Submit by June 30.", bulk: false, sentDirectly: true })
     ).toBeNull();
   });
 
-  it("does not take a request sent to a list", () => {
+  it("takes a request sent to a list too", () => {
     expect(
       scoreMessage({ ...BASE, subject: "Contract", body: "Please sign the attached contract.", bulk: false, sentDirectly: false })
-    ).toBeNull();
+    ).toEqual({ reasons: ['Asks: "please sign"'] });
   });
 });
 
