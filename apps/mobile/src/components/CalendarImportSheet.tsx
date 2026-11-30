@@ -265,7 +265,7 @@ export function CalendarImportSheet({ request, calendarCount, onClose, onReconne
           {phase.kind === "done" ? (
             <View style={styles.resultBody}>
               <View style={styles.resultIcon}>
-                <CheckIcon color={colors.textPrimary} size={20} />
+                <CheckIcon color={colors.accent} size={20} />
               </View>
               <Text style={styles.body}>
                 {phase.undone
@@ -425,20 +425,23 @@ function PreviewBody({
         </Pressable>
       ) : null}
 
-      {preview.days.map((day) => (
-        <View key={day.date} style={styles.daySection}>
-          <Text style={styles.dayLabel}>{dayLabel(day.date, today)}</Text>
-          {day.rows.map((row) => (
-            <EventRow
-              key={row.key}
-              row={row}
-              showAccount={showAccount}
-              checked={selected.has(row.key)}
-              onToggle={() => onSelect(toggleKey(selected, row.key))}
-            />
-          ))}
-        </View>
-      ))}
+      {preview.days
+        .filter((day) => day.rows.length > 0)
+        .map((day) => (
+          <View key={day.date} style={styles.daySection}>
+            <Text style={styles.dayLabel}>{dayLabel(day.date, today)}</Text>
+            {day.rows.map((row, index) => (
+              <View key={row.key} style={index > 0 ? styles.rowDivider : null}>
+                <EventRow
+                  row={row}
+                  showAccount={showAccount}
+                  checked={selected.has(row.key)}
+                  onToggle={() => onSelect(toggleKey(selected, row.key))}
+                />
+              </View>
+            ))}
+          </View>
+        ))}
 
       <View style={styles.summarySection}>
         {preview.alreadyImported > 0 ? (
@@ -549,6 +552,7 @@ function EventRow({
   const badges = row.badges.filter((badge) => badge !== "started_earlier");
   const details = [
     showDay ? `${dayLabel(row.deadline, showDay)} · ${when}` : when,
+    ...badges.map((badge) => badgeLabel(badge, row)),
     showAccount ? row.accountEmail : null,
     row.alsoIn.length > 0 ? `Also in ${row.alsoIn.join(", ")}` : null,
   ].filter(Boolean);
@@ -569,15 +573,6 @@ function EventRow({
         <Text style={styles.meta} numberOfLines={2}>
           {details.join(" · ")}
         </Text>
-        {badges.length > 0 ? (
-          <View style={styles.badgeRow}>
-            {badges.map((badge) => (
-              <View key={badge} style={styles.badge}>
-                <Text style={styles.badgeText}>{badgeLabel(badge, row)}</Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
       </View>
     </Pressable>
   );
@@ -688,20 +683,25 @@ const styles = createThemedStyles({
     flex: 1,
   },
   daySection: {
-    gap: 2,
+    gap: 0,
   },
   dayLabel: {
-    ...typography.micro,
+    ...typography.bodyMd,
+    fontSize: 13,
+    lineHeight: 18,
+    fontFamily: "Geist_600SemiBold",
     color: colors.textMuted,
-    letterSpacing: 0.6,
-    textTransform: "uppercase",
-    paddingVertical: spacing.xs,
+    paddingBottom: spacing.xs,
+  },
+  rowDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
   },
   eventRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: spacing.md,
-    minHeight: 48,
+    minHeight: 52,
     paddingVertical: spacing.sm,
   },
   eventCopy: {
@@ -713,31 +713,10 @@ const styles = createThemedStyles({
     color: colors.textPrimary,
     fontFamily: "Geist_600SemiBold",
   },
-  badgeRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: spacing.xs,
-    marginTop: 4,
-  },
-  badge: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-    borderRadius: radii.md,
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-  },
-  badgeText: {
-    ...typography.bodyMd,
-    fontSize: 12,
-    lineHeight: 16,
-    color: colors.textSecondary,
-  },
   checkbox: {
     width: 22,
     height: 22,
-    marginTop: 1,
-    borderRadius: radii.md,
+    borderRadius: radii.sm,
     borderWidth: 1,
     borderColor: colors.borderControl,
     alignItems: "center",
@@ -745,8 +724,8 @@ const styles = createThemedStyles({
     backgroundColor: colors.bgSurface,
   },
   checkboxChecked: {
-    backgroundColor: colors.textPrimary,
-    borderColor: colors.textPrimary,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   summarySection: {
     gap: spacing.sm,
@@ -794,7 +773,7 @@ const styles = createThemedStyles({
     width: 40,
     height: 40,
     borderRadius: radii.lg,
-    backgroundColor: colors.bgCardGlass,
+    backgroundColor: colors.accentSoft,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -809,8 +788,8 @@ const styles = createThemedStyles({
   primaryButton: {
     minHeight: 44,
     paddingHorizontal: spacing.lg,
-    borderRadius: radii.lg,
-    backgroundColor: colors.textPrimary,
+    borderRadius: radii.md,
+    backgroundColor: colors.accent,
     alignItems: "center",
     justifyContent: "center",
   },
