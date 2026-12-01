@@ -137,6 +137,15 @@ As built (slice 6):
 - The local Danger Zone wipe signs the request's session out before it removes anything, so no session can boot the app into the cloud.
 - Approved shows in Account. Starting the upload is slice 10.
 
+**As built (slice 10, upload and cutover):**
+- `localImport.importBatch` (writes go through `writeServer`, so goal progress and the watch rows are derived by the triggers) takes goals, tasks and goal links. It requires `cloudAccess === true` (a `ConvexError("cloud_access_required")`, which survives production redaction) and caps each batch at 100 goals, 50 tasks or 100 links.
+- Idempotent everywhere: goals skip on `clientId`, tasks on a new `localImports` table (owner + local id → cloud id, which is also the ID map), links when the cloud task already has one. A failed upload resumes by running it again.
+- The phone exports through a device-only query override (`localUpload:exportWorkspace`) in one read transaction. Deleted tasks, the Google ledger, review queue and other bookkeeping stay behind. Only each task's newest goal link moves, the same link goal progress counts.
+- Tasks keep `createdAt`, `updatedAt`, `completedAt`, `position`, deadline, time, tags and priority. The cloud account becomes the owner. Existing cloud data is never touched.
+- "Start sync" (Account, once approved) confirms, signs in again if the request's session ended, shows a full-screen progress screen, uploads, then switches: reminders cancelled (the cloud tree reschedules them), snapshot and widgets cleared, request marked done, mode set to cloud, local workspace closed. The SQLite file stays on the phone as the rollback copy.
+- Writes made during the upload by the widget's headless task are not uploaded; they remain in the kept SQLite file.
+- Images are slice 11.
+
 ### 6. Gmail, Calendar and images in local mode
 - `@react-native-google-signin` `signIn` → `addScopes([gmail.readonly | calendar.readonly])` → `getTokens()` before each call. No refresh token is stored. Re-consent and revocation are handled. **No Pravah account is created.**
 - The Gmail and Calendar REST fetch code is ported from `gmailScan.ts`/`calendarImport.ts` to the device. The pure models move to a shared package.
@@ -209,8 +218,9 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 7. **Local images.** The image functions run on the device, with local overrides for the four provider actions. Images keep working in local mode with nothing sent anywhere.
 8. **Local Gmail/Calendar (on-device).** The Google functions run on the device with the phone's Google sign-in as their token source. One account, linked on the phone; Settings → Sync unlocked in local mode.
 9. **Request sync.** Settings → Account in local mode: sign in, request, pending with foreground checks and backoff, cancel, approved. No upload yet.
-10. **Upload and cutover.** Raw-import mutation, ID map and remap, resumable batches, image upload, Google re-link, switch to the cloud tree.
-11. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
+10. **Upload and cutover.** Raw-import mutation, ID map, resumable batches, switch to the cloud tree.
+11. **Images after cutover.** Each local image re-uploads to its task through the cloud image pipeline, best effort, local files kept until confirmed.
+12. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
 
 ## Acceptance Criteria
 - An existing cloud user who updates sees no new screen and no behavior change. Existing tests and Maestro flows pass unchanged.

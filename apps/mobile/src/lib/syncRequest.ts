@@ -172,6 +172,12 @@ export async function cancelSyncRequest(deps: Pick<SyncRequestDeps, "signOut">):
   await deps.signOut().catch(() => undefined);
 }
 
+/** The upload finished and the app is moving to the cloud: the request is
+ *  done. Keeps the session, which the cloud workspace signs in with. */
+export async function completeSyncRequest(): Promise<void> {
+  await save({ status: "none" });
+}
+
 /** Forgets the in-memory request after the Danger Zone wipe removed it. */
 export function resetSyncRequest() {
   emit({ loaded: true, request: { status: "none" } });

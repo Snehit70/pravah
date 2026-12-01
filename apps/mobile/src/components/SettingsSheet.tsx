@@ -171,6 +171,8 @@ type SettingsSheetProps = {
   onExportTasks: () => void;
   onExportDiagnostics: () => void;
   onWipeLocalData: () => Promise<void> | void;
+  /** Uploads an approved local workspace and moves the app to the cloud. */
+  onStartSync: () => void;
   showToast: (next: { kind: "error" | "info"; message: string }) => void;
 };
 
@@ -2303,8 +2305,10 @@ function formatRequestDate(at: number | null) {
 function LocalAccountSection({
   showToast,
   linkedGoogleEmail,
+  onStartSync,
 }: {
   showToast: SettingsSheetProps["showToast"];
+  onStartSync: () => void;
   /** The Google account Gmail and Calendar use on this phone, if any. */
   linkedGoogleEmail: string | null;
 }) {
@@ -2424,8 +2428,16 @@ function LocalAccountSection({
         <View style={[styles.settingBlock, styles.sectionCard]}>
           <Text style={styles.settingLabel}>Sync approved</Text>
           <Text style={styles.settingHelp}>
-            {request.email} can sync. Your Tasks, Goals and images move to the cloud in one step.
+            {request.email} can sync. Your Tasks and Goals move to the cloud in one step, and this phone keeps a copy.
           </Text>
+          <Pressable
+            onPress={onStartSync}
+            accessibilityRole="button"
+            accessibilityLabel="Start sync"
+            style={({ pressed }) => [styles.primaryButton, pressed && { opacity: 0.75 }]}
+          >
+            <Text style={styles.primaryButtonText}>Start sync</Text>
+          </Pressable>
         </View>
       )}
     </View>
@@ -2564,6 +2576,7 @@ function renderDetailScreen(
     cloudFeatures: boolean;
     /** The Google account linked on this phone in local mode, if any. */
     linkedGoogleEmail: string | null;
+    onStartSync: () => void;
     mobileRelease: ReturnType<typeof useMobileRelease>;
     onOpenWhatsNew: () => void;
     onOpenSyncPage: (page: SettingsSyncPage) => void;
@@ -2623,7 +2636,13 @@ function renderDetailScreen(
       return <DataSection {...props} />;
     case "account":
       if (!props.cloudFeatures) {
-        return <LocalAccountSection showToast={props.showToast} linkedGoogleEmail={props.linkedGoogleEmail} />;
+        return (
+          <LocalAccountSection
+            showToast={props.showToast}
+            linkedGoogleEmail={props.linkedGoogleEmail}
+            onStartSync={props.onStartSync}
+          />
+        );
       }
       return <AccountSection onSignOut={props.onSignOut} />;
     case "about":
@@ -2662,6 +2681,7 @@ export function SettingsSheet({
   onExportTasks,
   onExportDiagnostics,
   onWipeLocalData,
+  onStartSync,
   showToast,
 }: SettingsSheetProps) {
   const insets = useSafeAreaInsets();
@@ -3359,6 +3379,7 @@ export function SettingsSheet({
                 onWipeLocalData: () => void handleWipeLocalData(),
                 cloudFeatures,
                 linkedGoogleEmail: googleAccounts[0]?.email ?? null,
+                onStartSync,
                 mobileRelease,
                 onOpenWhatsNew: handleOpenWhatsNew,
                 onOpenSyncPage: handleOpenSyncPage,
