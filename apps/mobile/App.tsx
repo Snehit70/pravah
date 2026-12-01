@@ -135,7 +135,14 @@ import { hasPriorityBoundaryViolation } from "./src/lib/taskLifecycle";
 import type { BulkTaskInput } from "./src/lib/bulkTaskCapture";
 import { resolveStartupTab } from "./src/lib/tabOrder";
 import { feedback } from "./src/lib/feedback";
-import { createTaskImageCoordinator } from "./src/lib/taskImageCoordinator";
+import { createTaskImageCoordinator, MAX_TASK_IMAGE_COUNT } from "./src/lib/taskImageCoordinator";
+import {
+  asyncStorageImageMoveStore,
+  runImageMove,
+  stageImageMove,
+  type AddMovedImage,
+  type ImageMoveFiles,
+} from "./src/lib/imageMove";
 import { buildTaskMetadataExport } from "./src/lib/task-metadata-export";
 import {
   acquireTaskImageSource,
@@ -144,8 +151,10 @@ import {
   normalizeTaskImage,
   deleteLocalTaskImage,
   downloadLocalTaskImage,
+  holdLocalTaskImageForMove,
   persistTaskImageSource,
   readLocalTaskImage,
+  removeHeldTaskImage,
   removeTaskImageSource,
   resolveTaskImageSource,
   uploadPreparedTaskImage,
@@ -732,6 +741,65 @@ function MobileApp() {
       );
     }
   }, [taskImageCoordinator, workspaceTaskCorpus]);
+  // Images from a local workspace that moved to the cloud (imageMove.ts).
+  // Each goes through the same steps as a photo the user adds to a Task.
+  const addMovedImage = useCallback<AddMovedImage>(
+    async (cloudTaskId, image) => {
+      const taskId = cloudTaskId as Id<"tasks">;
+      const collection = await convex.query(api.taskImages.getTaskImageCollection, { taskId });
+      const slots = MAX_TASK_IMAGE_COUNT - collection.active.length;
+      if (slots <= 0) return "gone";
+      const selectedUploadIds = await taskImageCoordinator.select("photos", slots, {
+        kind: "photos",
+        uri: image.uri,
+        previewUri: image.uri,
+      });
+      const selection = new Set(selectedUploadIds);
+      const views = taskImageCoordinator.getViewStates().filter((view) => selection.has(view.uploadId));
+      const ready = views.filter((view) => view.state === "pending").map((view) => view.uploadId);
+      if (ready.length === 0) {
+        taskImageCoordinator.discardUploads(views.map((view) => view.uploadId));
+        throw new Error(taskImageCoordinator.getLastError() ?? "image_not_prepared");
+      }
+      const result = await addTaskImagesMutation({
+        taskId,
+        imageInputs: ready.map((uploadId) => (image.caption ? { uploadId, caption: image.caption } : { uploadId })),
+        expectedRevision: collection.revision,
+      });
+      if (result.stale) {
+        taskImageCoordinator.discardUploads(ready);
+        throw new Error("image_collection_changed");
+      }
+      taskImageCoordinator.associateUploadsWithTask(cloudTaskId, ready);
+      taskImageCoordinator.associateTaskImageOrder(
+        cloudTaskId,
+        result.active.map((active) => active.taskImageId),
+      );
+      void taskImageCoordinator.beginUploadAfterSave();
+      taskImageCoordinator.clearAfterSaveAndStay(selectedUploadIds);
+      return "added";
+    },
+    [addTaskImagesMutation, convex, taskImageCoordinator],
+  );
+  const imageMoveReady = cloudFeatures && Boolean(sessionUserId) && isDataBootstrapReady;
+  useEffect(() => {
+    if (!imageMoveReady) return;
+    const drain = () => {
+      void authStorageReady
+        .then(() => runImageMove(addMovedImage, imageMoveFiles, asyncStorageImageMoveStore))
+        .then((added) => {
+          if (added > 0) mobileLogger.info("local_sync_images_moved", { added });
+        })
+        .catch((error: unknown) => {
+          mobileLogger.warn("local_sync_images_failed", { errorType: classifyError(error) });
+        });
+    };
+    drain();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") drain();
+    });
+    return () => subscription.remove();
+  }, [addMovedImage, imageMoveReady]);
   const [overduePreviewEnabled, setOverduePreviewEnabled] = useState(false);
   const overduePreviewData = useStoreQuery(
     api.overdueReflow.preview,
@@ -811,7 +879,7 @@ function MobileApp() {
     const accepted = await confirm({
       title: "Move to the cloud?",
       message:
-        "Your Tasks and Goals upload to your account, and Pravah keeps them in sync from then on. Link Gmail and Calendar again afterwards. Keep the app open until it finishes.",
+        "Your Tasks and Goals upload to your account, and Pravah keeps them in sync from then on. Images follow in the background. Link Gmail and Calendar again afterwards. Keep the app open until it finishes.",
       confirmLabel: "Start sync",
     });
     if (!accepted) return;
@@ -836,11 +904,19 @@ function MobileApp() {
       const cloud = client;
       const { runtime } = await openLocalWorkspace();
       const workspace = await runtime.query(exportLocalWorkspaceRef, {});
-      await uploadWorkspace(workspace, (batch) => cloud.mutation(api.localImport.importBatch, batch), setSyncUpload);
+      const cloudIds = await uploadWorkspace(
+        workspace,
+        (batch) => cloud.mutation(api.localImport.importBatch, batch),
+        setSyncUpload,
+      );
+      // Images upload from the cloud workspace, after the switch.
+      const heldImages = await stageImageMove(workspace.images, cloudIds, imageMoveFiles, asyncStorageImageMoveStore);
       mobileLogger.info("local_sync_uploaded", {
         goals: workspace.goals.length,
         tasks: workspace.tasks.length,
         goalLinks: workspace.goalLinks.length,
+        images: workspace.images.length,
+        heldImages,
       });
 
       // The switch. Reminders, the snapshot and widgets name local task ids;
@@ -2259,6 +2335,11 @@ function LaunchGate({ children }: { children: ReactNode }) {
 }
 
 type LocalOpenState = { ownerId: string; store: PravahStore } | { error: Error } | null;
+
+const imageMoveFiles: ImageMoveFiles = {
+  hold: holdLocalTaskImageForMove,
+  remove: removeHeldTaskImage,
+};
 
 /**
  * Mounts the workspace for this install's mode: the cloud tree under the

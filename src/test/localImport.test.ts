@@ -170,6 +170,7 @@ describe("local workspace upload", () => {
       goals: [{ clientId: "g", text: "g", createdAt: 1, updatedAt: 1 }],
       tasks: Array.from({ length: UPLOAD_BATCH.tasks + 1 }, (_, index) => ({ ...task, localId: `t${index}` })),
       goalLinks: [{ taskLocalId: "t0", goalClientId: "g" }],
+      images: [{ taskLocalId: "t0", taskImageId: "taskImages_a" }],
     });
     expect(batches.map((batch) => [batch.goals.length, batch.tasks.length, batch.goalLinks.length])).toEqual([
       [1, 0, 0],

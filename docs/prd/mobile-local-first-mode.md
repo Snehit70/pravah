@@ -146,6 +146,13 @@ As built (slice 6):
 - Writes made during the upload by the widget's headless task are not uploaded; they remain in the kept SQLite file.
 - Images are slice 11.
 
+**As built (slice 11, images after cutover):**
+- The export also lists each moving task's ready images, in display order, with captions. Pending or failed local images, and images on deleted tasks, stay behind.
+- At cutover, before the switch, each image is copied out of the image library into a holding folder (the cloud workspace prunes the library to its own images), and a queue (`pravah_image_move_v1`) records the cloud task each belongs to.
+- The cloud workspace drains the queue once it is signed in and loaded, and again on each return to the foreground. Each image goes through the same coordinator steps as a photo the user adds (normalize, stage, `addTaskImages` with its caption, upload in the background). The held copy is deleted once the task has claimed the image, since the coordinator keeps its own durable copy until the upload finishes.
+- One image at a time, saved after each, so a killed app re-adds at most one image. A task that fails keeps its images for the next run, and gives them up after five failed runs. A task that is full gives them up at once.
+- The Danger Zone wipe deletes the holding folder.
+
 ### 6. Gmail, Calendar and images in local mode
 - `@react-native-google-signin` `signIn` → `addScopes([gmail.readonly | calendar.readonly])` → `getTokens()` before each call. No refresh token is stored. Re-consent and revocation are handled. **No Pravah account is created.**
 - The Gmail and Calendar REST fetch code is ported from `gmailScan.ts`/`calendarImport.ts` to the device. The pure models move to a shared package.
@@ -219,7 +226,7 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 8. **Local Gmail/Calendar (on-device).** The Google functions run on the device with the phone's Google sign-in as their token source. One account, linked on the phone; Settings → Sync unlocked in local mode.
 9. **Request sync.** Settings → Account in local mode: sign in, request, pending with foreground checks and backoff, cancel, approved. No upload yet.
 10. **Upload and cutover.** Raw-import mutation, ID map, resumable batches, switch to the cloud tree.
-11. **Images after cutover.** Each local image re-uploads to its task through the cloud image pipeline, best effort, local files kept until confirmed.
+11. **Images after cutover.** Each local image re-uploads to its task through the cloud image pipeline, in the background, with a held copy until the task claims it.
 12. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
 
 ## Acceptance Criteria

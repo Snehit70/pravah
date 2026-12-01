@@ -32,8 +32,10 @@ vi.mock("../lib/logger", () => ({
 }));
 
 const deleteLocalTaskImageLibrary = vi.fn();
+const deleteHeldTaskImages = vi.fn();
 vi.mock("../lib/taskImageNative", () => ({
   deleteLocalTaskImageLibrary: () => deleteLocalTaskImageLibrary(),
+  deleteHeldTaskImages: () => deleteHeldTaskImages(),
 }));
 
 let wipeLocalAppData: typeof import("../lib/dataReset").wipeLocalAppData;
@@ -57,6 +59,7 @@ describe("wipeLocalAppData", () => {
     expect(multiRemove).toHaveBeenCalledWith(["pravah_a", "pravah_b"]);
     expect(deleteItemAsync).toHaveBeenCalledTimes(2);
     expect(deleteLocalTaskImageLibrary).toHaveBeenCalledTimes(1);
+    expect(deleteHeldTaskImages).toHaveBeenCalledTimes(1);
     expect(cancelAllRemindersAsync.mock.invocationCallOrder[0]).toBeLessThan(
       multiRemove.mock.invocationCallOrder[0],
     );

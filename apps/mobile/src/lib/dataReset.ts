@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { clearKairoConfig } from "./kairoConfig";
-import { deleteLocalTaskImageLibrary } from "./taskImageNative";
+import { deleteHeldTaskImages, deleteLocalTaskImageLibrary } from "./taskImageNative";
 import { cancelAllRemindersAsync } from "./syncReminders";
 import { classifyError, mobileLogger } from "./logger";
 
@@ -56,6 +56,7 @@ export async function wipeLocalAppData(): Promise<{ removedAsync: number; remove
 
   try {
     deleteLocalTaskImageLibrary();
+    deleteHeldTaskImages();
   } catch (error) {
     mobileLogger.warn("wipe_task_images_failed", { errorType: classifyError(error) });
   }

@@ -13,7 +13,12 @@ export type LocalWorkspaceExport = {
   goals: ImportedGoal[];
   tasks: ImportedTask[];
   goalLinks: ImportedGoalLink[];
+  /** Ready images in display order. They move after cutover, through the
+   *  cloud image pipeline (imageMove.ts), not in the import batches. */
+  images: LocalImageExport[];
 };
+
+export type LocalImageExport = { taskLocalId: string; taskImageId: string; caption?: string };
 
 export const exportLocalWorkspaceRef = makeFunctionReference<"query", Record<string, never>, LocalWorkspaceExport>(
   "localUpload:exportWorkspace",
@@ -103,10 +108,20 @@ const exportWorkspace: LocalOverride = {
       .filter((link) => taskIds.has(link.taskId) && goalIds.has(link.goalClientId))
       .map((link) => ({ taskLocalId: link.taskId, goalClientId: link.goalClientId }));
 
+    const imageRows = (await db
+      .query("taskImages")
+      .withIndex("by_owner_task", (q) => q.eq("ownerTokenIdentifier", owner))
+      .collect()) as unknown as Array<Doc<"taskImages">>;
+    const images = imageRows
+      .filter((image) => image.removedAt === undefined && image.state === "ready" && taskIds.has(image.taskId))
+      .sort((left, right) => left.position - right.position)
+      .map((image) => defined({ taskLocalId: image.taskId, taskImageId: String(image._id), caption: image.caption }));
+
     return {
       goals: goals.map((goal) => defined(goalForUpload(goal))),
       tasks: exportedTasks,
       goalLinks,
+      images,
     } satisfies LocalWorkspaceExport;
   },
 };
