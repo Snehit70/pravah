@@ -22,7 +22,7 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
-import { useMutation, useQuery } from "convex/react";
+import { useStoreMutation, useStoreQuery } from "../store";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import * as SecureStore from "expo-secure-store";
@@ -2555,16 +2555,16 @@ export function SettingsSheet({
     tone: "neutral",
   });
   const [retryQueueCount, setRetryQueueCount] = useState<number | null>(null);
-  const issueBootstrapToken = useMutation(api.automation.issueBootstrapToken);
-  const revokeCredential = useMutation(api.automation.revokeCredential);
-  const updateCredential = useMutation(api.automation.updateCredential);
-  const deleteCredential = useMutation(api.automation.deleteCredential);
-  const cancelBootstrapToken = useMutation(api.automation.cancelBootstrapToken);
-  const googleAccounts = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip")?.accounts ?? [];
+  const issueBootstrapToken = useStoreMutation(api.automation.issueBootstrapToken);
+  const revokeCredential = useStoreMutation(api.automation.revokeCredential);
+  const updateCredential = useStoreMutation(api.automation.updateCredential);
+  const deleteCredential = useStoreMutation(api.automation.deleteCredential);
+  const cancelBootstrapToken = useStoreMutation(api.automation.cancelBootstrapToken);
+  const googleAccounts = useStoreQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip")?.accounts ?? [];
   // Both automation queries require auth on the server; the sheet stays
   // mounted through the optimistic shell and sign-out, so they must skip
   // until the session is live or requireIdentity red-screens the app.
-  const automationCredentialsResult = useQuery(
+  const automationCredentialsResult = useStoreQuery(
     api.automation.listCredentials,
     isAuthenticated ? {} : "skip",
   );
@@ -2572,7 +2572,7 @@ export function SettingsSheet({
     () => automationCredentialsResult ?? [],
     [automationCredentialsResult],
   );
-  const pendingBootstrapTokensResult = useQuery(
+  const pendingBootstrapTokensResult = useStoreQuery(
     api.automation.listBootstrapTokens,
     isAuthenticated ? {} : "skip",
   );

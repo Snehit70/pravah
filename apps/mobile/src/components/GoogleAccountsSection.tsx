@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from "react-native";
 import { BlurTargetView, BlurView } from "expo-blur";
-import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useConvexAuth } from "convex/react";
+import { useStoreAction, useStoreMutation, useStoreQuery } from "../store";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -108,20 +109,20 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
   // Skip while signed out so a session ending under an open Settings sheet
   // does not throw from the query.
   const { isAuthenticated } = useConvexAuth();
-  const data = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
+  const data = useStoreQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
   // Same arguments as GmailReviewSection, so both share one subscription.
-  const pendingReview = useQuery(
+  const pendingReview = useStoreQuery(
     api.sync.listReviewQueue,
     isAuthenticated ? { status: "pending", provider: "gmail", limit: 25 } : "skip"
   );
-  const createLinkUrl = useAction(api.googleAccounts.createLinkUrl);
+  const createLinkUrl = useStoreAction(api.googleAccounts.createLinkUrl);
   const [chooserOpen, setChooserOpen] = useState(false);
   const [chosen, setChosen] = useState<GoogleCapability[]>(["calendar", "gmail"]);
   const [opening, setOpening] = useState(false);
   const [expandedId, setExpandedId] = useState<Id<"googleAccounts"> | null>(null);
   const [importRequest, setImportRequest] = useState<CalendarImportRequest | null>(null);
   const importSeq = useRef(0);
-  const scanMail = useAction(api.gmailScan.scan);
+  const scanMail = useStoreAction(api.gmailScan.scan);
   const { scanning, message: scanMessage } = useSyncExternalStore(subscribeScan, getScanState);
   const [range, setRange] = useState<CalendarImportRequest["range"]>("today");
 
@@ -724,7 +725,7 @@ function AccountRow({
 
 function UnlinkAction({ account, showToast }: { account: Account; showToast: ShowToast }) {
   const confirm = useConfirm();
-  const unlink = useAction(api.googleAccounts.unlink);
+  const unlink = useStoreAction(api.googleAccounts.unlink);
   const [unlinking, setUnlinking] = useState(false);
 
   const handleUnlink = async () => {
@@ -815,8 +816,8 @@ function CalendarChecklist({
   selectedIds: string[];
   showToast: ShowToast;
 }) {
-  const listCalendars = useAction(api.googleAccounts.listCalendars);
-  const setCalendars = useMutation(api.googleAccounts.setCalendars);
+  const listCalendars = useStoreAction(api.googleAccounts.listCalendars);
+  const setCalendars = useStoreMutation(api.googleAccounts.setCalendars);
   const [calendars, setCalendarOptions] = useState<CalendarOption[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   // Optimistic selection; the server copy wins once it changes.

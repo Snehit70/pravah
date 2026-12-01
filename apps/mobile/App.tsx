@@ -18,7 +18,7 @@ import {
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import Animated, { Easing, FadeIn, withTiming } from "react-native-reanimated";
-import { useAction, useConvex, useMutation, useQuery, usePaginatedQuery } from "convex/react";
+import { useStoreAction, useStoreClient, useStoreMutation, useStorePaginatedQuery, useStoreQuery } from "./src/store";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { authStorageReady } from "./src/lib/auth-client";
@@ -183,7 +183,7 @@ function tabEnter() {
 
 function MobileApp() {
   const { markInteractive } = useObserve();
-  const convex = useConvex();
+  const convex = useStoreClient();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const tabEnterAnimation = reducedMotion ? undefined : tabEnter;
@@ -294,14 +294,14 @@ function MobileApp() {
 
   const [laterDatesRequested, setLaterDatesRequested] = useState(false);
   const [selectedGoalForTasks, setSelectedGoalForTasks] = useState<string | null>(null);
-  const progressSummary = useQuery(api.goalProgress.list, session ? {} : "skip");
-  const prepareProgress = useMutation(api.goalProgress.prepare);
+  const progressSummary = useStoreQuery(api.goalProgress.list, session ? {} : "skip");
+  const prepareProgress = useStoreMutation(api.goalProgress.prepare);
   const progressReady = progressSummary?.ready;
   useEffect(() => {
     if (session && progressReady === false) void prepareProgress({}).catch(error =>
       mobileLogger.warn("goal_progress_prepare_failed", {errorType: classifyError(error)}));
   }, [session, progressReady, prepareProgress]);
-  const goalDetails = usePaginatedQuery(api.goals.listTasks,
+  const goalDetails = useStorePaginatedQuery(api.goals.listTasks,
     session && activeTab === "goals" && selectedGoalForTasks ? {goalClientId: selectedGoalForTasks} : "skip",
     {initialNumItems: 50});
   // The timeline subscribes to overdue + the next 14 days. Later dates are a
@@ -348,7 +348,7 @@ function MobileApp() {
       activeTab === "goals" ||
       activeTab === "insights",
   });
-  const taskImageBudgetStatus = useQuery(
+  const taskImageBudgetStatus = useStoreQuery(
     api.taskImageBudget.getOwnerBudgetStatus,
     session && isAuthStorageReady ? {} : "skip"
   );
@@ -438,21 +438,21 @@ function MobileApp() {
   }
   const visibleProgressData = progressData?.ownerScope === progressOwner ? progressData : null;
 
-  const addTaskMutation = useMutation(api.tasks.addTask);
-  const addTaskImagesMutation = useMutation(api.taskImages.addTaskImages);
-  const markTaskImageUploadFailedMutation = useMutation(api.taskImages.markUploadFailed);
-  const discardUnclaimedUploadMutation = useMutation(api.taskImages.discardUnclaimedUpload);
-  const stageTaskImageMutation = useMutation(api.taskImages.stageImageUpload);
-  const issueTaskImageGrant = useAction(api.taskImageActions.issueUploadGrant);
-  const reconcileTaskImageAttempt = useAction(api.taskImageActions.reconcileUploadAttempt);
-  const submitTaskImageResult = useAction(api.taskImageActions.submitUploadResult);
-  const resolveTaskImageAction = useAction(api.taskImageActions.resolveTaskImage);
-  const reorderTaskImagesMutation = useMutation(api.taskImages.reorderTaskImages);
-  const updateTaskImageCaptionMutation = useMutation(api.taskImages.updateTaskImageCaption);
-  const removeTaskImageMutation = useMutation(api.taskImages.removeTaskImage);
-  const restoreTaskImageMutation = useMutation(api.taskImages.restoreTaskImage);
-  const updateTaskMutation = useMutation(api.tasks.updateTask);
-  const completeTaskMutation = useMutation(api.tasks.completeTask);
+  const addTaskMutation = useStoreMutation(api.tasks.addTask);
+  const addTaskImagesMutation = useStoreMutation(api.taskImages.addTaskImages);
+  const markTaskImageUploadFailedMutation = useStoreMutation(api.taskImages.markUploadFailed);
+  const discardUnclaimedUploadMutation = useStoreMutation(api.taskImages.discardUnclaimedUpload);
+  const stageTaskImageMutation = useStoreMutation(api.taskImages.stageImageUpload);
+  const issueTaskImageGrant = useStoreAction(api.taskImageActions.issueUploadGrant);
+  const reconcileTaskImageAttempt = useStoreAction(api.taskImageActions.reconcileUploadAttempt);
+  const submitTaskImageResult = useStoreAction(api.taskImageActions.submitUploadResult);
+  const resolveTaskImageAction = useStoreAction(api.taskImageActions.resolveTaskImage);
+  const reorderTaskImagesMutation = useStoreMutation(api.taskImages.reorderTaskImages);
+  const updateTaskImageCaptionMutation = useStoreMutation(api.taskImages.updateTaskImageCaption);
+  const removeTaskImageMutation = useStoreMutation(api.taskImages.removeTaskImage);
+  const restoreTaskImageMutation = useStoreMutation(api.taskImages.restoreTaskImage);
+  const updateTaskMutation = useStoreMutation(api.tasks.updateTask);
+  const completeTaskMutation = useStoreMutation(api.tasks.completeTask);
   useHomeWidgetSync({
     signedIn: Boolean(session),
     sessionLoading,
@@ -463,14 +463,14 @@ function MobileApp() {
     accent: prefs.accentColor,
     theme: prefs.theme,
   });
-  const moveTaskMutation = useMutation(api.tasks.moveTask);
-  const unscheduleTaskMutation = useMutation(api.tasks.unscheduleTask);
-  const rescheduleTasksMutation = useMutation(api.tasks.rescheduleTasks);
-  const reopenTaskMutation = useMutation(api.tasks.reopenTask);
-  const softDeleteTaskMutation = useMutation(api.tasks.softDeleteTask);
-  const restoreTaskMutation = useMutation(api.tasks.restoreTask);
-  const applyOverdueReflowMutation = useMutation(api.overdueReflow.apply);
-  const undoOverdueReflowMutation = useMutation(api.overdueReflow.undo);
+  const moveTaskMutation = useStoreMutation(api.tasks.moveTask);
+  const unscheduleTaskMutation = useStoreMutation(api.tasks.unscheduleTask);
+  const rescheduleTasksMutation = useStoreMutation(api.tasks.rescheduleTasks);
+  const reopenTaskMutation = useStoreMutation(api.tasks.reopenTask);
+  const softDeleteTaskMutation = useStoreMutation(api.tasks.softDeleteTask);
+  const restoreTaskMutation = useStoreMutation(api.tasks.restoreTask);
+  const applyOverdueReflowMutation = useStoreMutation(api.overdueReflow.apply);
+  const undoOverdueReflowMutation = useStoreMutation(api.overdueReflow.undo);
   const taskImageCoordinator = useMemo(
     () =>
       createTaskImageCoordinator({
@@ -640,7 +640,7 @@ function MobileApp() {
     }
   }, [taskImageCoordinator, workspaceTaskCorpus]);
   const [overduePreviewEnabled, setOverduePreviewEnabled] = useState(false);
-  const overduePreviewData = useQuery(
+  const overduePreviewData = useStoreQuery(
     api.overdueReflow.preview,
     session && overduePreviewEnabled ? { today } : "skip"
   );
@@ -871,7 +871,7 @@ function MobileApp() {
 
   // ── Toast / retry ───────────────────────────────────────────────────
 
-  const bulkSoftDeleteInboxTasksMutation = useMutation(api.tasks.bulkSoftDeleteInboxTasks);
+  const bulkSoftDeleteInboxTasksMutation = useStoreMutation(api.tasks.bulkSoftDeleteInboxTasks);
 
   const runRetryPayload = useCallback(
     async (payload: RetryPayload) => {
@@ -1024,8 +1024,8 @@ function MobileApp() {
     [deleteTask]
   );
 
-  const bulkCreateTasksMutation = useMutation(api.tasks.bulkCreateTasks);
-  const undoBulkCreateTasksMutation = useMutation(api.tasks.undoBulkCreateTasks);
+  const bulkCreateTasksMutation = useStoreMutation(api.tasks.bulkCreateTasks);
+  const undoBulkCreateTasksMutation = useStoreMutation(api.tasks.undoBulkCreateTasks);
 
   const handleBulkAddTasks = useCallback(
     async (tasks: BulkTaskInput[]) => {

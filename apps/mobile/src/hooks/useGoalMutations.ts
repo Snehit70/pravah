@@ -1,16 +1,16 @@
 import { useCallback } from "react";
-import { useMutation } from "convex/react";
+import { useStoreMutation } from "../store";
 import { api } from "../../../../convex/_generated/api";
 import { goalsStore, type GoalDraft } from "../lib/goalsStorage";
 import { goalLinksStore } from "../lib/goalLinks";
 
 export function useGoalMutations() {
-  const upsertGoalMutation = useMutation(api.goals.upsert);
-  const removeGoalMutation = useMutation(api.goals.remove);
-  const setLinkMutation = useMutation(api.goals.setLink);
-  const clearAllMutation = useMutation(api.goals.clearAll);
-  const settleMutation = useMutation(api.goals.settle);
-  const reopenMutation = useMutation(api.goals.reopen);
+  const upsertGoalMutation = useStoreMutation(api.goals.upsert);
+  const removeGoalMutation = useStoreMutation(api.goals.remove);
+  const setLinkMutation = useStoreMutation(api.goals.setLink);
+  const clearAllMutation = useStoreMutation(api.goals.clearAll);
+  const settleMutation = useStoreMutation(api.goals.settle);
+  const reopenMutation = useStoreMutation(api.goals.reopen);
 
   const addGoal = useCallback(
     async (draft: GoalDraft | string) => {

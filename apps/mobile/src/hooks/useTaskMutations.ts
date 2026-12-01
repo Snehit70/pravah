@@ -1,5 +1,5 @@
 import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
-import { useMutation } from "convex/react";
+import { useStoreMutation } from "../store";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { classifyError, createActionId, mobileLogger } from "../lib/logger";
@@ -76,21 +76,21 @@ export function useTaskMutations({
     feedback.light();
   }, []);
 
-  const completeTaskMutation = useMutation(api.tasks.completeTask);
-  const moveTaskMutation = useMutation(api.tasks.moveTask);
-  const unscheduleTaskMutation = useMutation(api.tasks.unscheduleTask);
-  const reopenTaskMutation = useMutation(api.tasks.reopenTask);
-  const updateTaskMutation = useMutation(api.tasks.updateTask);
-  const reorderTasksMutation = useMutation(api.tasks.reorderTasks);
-  const reorderInboxTasksMutation = useMutation(api.tasks.reorderInboxTasks);
-  const shiftScheduledTaskPositionMutation = useMutation(api.tasks.shiftScheduledTaskPosition);
+  const completeTaskMutation = useStoreMutation(api.tasks.completeTask);
+  const moveTaskMutation = useStoreMutation(api.tasks.moveTask);
+  const unscheduleTaskMutation = useStoreMutation(api.tasks.unscheduleTask);
+  const reopenTaskMutation = useStoreMutation(api.tasks.reopenTask);
+  const updateTaskMutation = useStoreMutation(api.tasks.updateTask);
+  const reorderTasksMutation = useStoreMutation(api.tasks.reorderTasks);
+  const reorderInboxTasksMutation = useStoreMutation(api.tasks.reorderInboxTasks);
+  const shiftScheduledTaskPositionMutation = useStoreMutation(api.tasks.shiftScheduledTaskPosition);
   // Order-sensitive: useTaskMutations.test.ts mocks useMutation by call index.
   // Keep new mutations appended at the end of this list.
-  const softDeleteTaskMutation = useMutation(api.tasks.softDeleteTask);
-  const rescheduleTasksMutation = useMutation(api.tasks.rescheduleTasks);
-  const bulkSoftDeleteInboxTasksMutation = useMutation(api.tasks.bulkSoftDeleteInboxTasks);
-  const restoreInboxTasksMutation = useMutation(api.tasks.restoreInboxTasks);
-  const restoreTaskMutation = useMutation(api.tasks.restoreTask);
+  const softDeleteTaskMutation = useStoreMutation(api.tasks.softDeleteTask);
+  const rescheduleTasksMutation = useStoreMutation(api.tasks.rescheduleTasks);
+  const bulkSoftDeleteInboxTasksMutation = useStoreMutation(api.tasks.bulkSoftDeleteInboxTasks);
+  const restoreInboxTasksMutation = useStoreMutation(api.tasks.restoreInboxTasks);
+  const restoreTaskMutation = useStoreMutation(api.tasks.restoreTask);
 
   const runOptimisticMutation = useCallback(
     async ({

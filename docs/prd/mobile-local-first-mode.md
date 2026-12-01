@@ -66,10 +66,13 @@ The mobile app gets two data modes.
 ## Architecture
 
 ### 1. Data-access seam
-A `PravahStore` interface: tasks, goals, goal links, goal progress, image collections, review queue, import ledger, reflow operations, all with subscribe semantics.
+A `PravahStore` interface (`apps/mobile/src/store`): tasks, goals, goal links, goal progress, image collections, review queue, import ledger, reflow operations, all with subscribe semantics.
+- The Convex function references are the contract. Call sites use `useStoreQuery(api.tasks.getTimeline, args)`, `useStoreMutation`, `useStoreAction`, `useStorePaginatedQuery` and `useStoreClient`. A store answers each reference with the same argument and result types, so call sites never branch on the mode. A function a store does not implement is cloud-only.
+- The store is selected once before the workspace tree mounts (`selectStore`). Switching stores remounts that tree, so hook order never changes.
+- An ESLint rule bans the raw `convex/react` data hooks in mobile code outside `src/store`. Account bootstrap (`useWorkspaceState`) and the release channel (`useMobileRelease`) stay on Convex.
 - `ConvexStore` wraps today's calls unchanged, including the `"skip"` timing, the retry queue and the snapshot.
 - `LocalStore` runs on SQLite with the same query shapes (inbox, near and later timeline, completed history, completed today, paginated goal tasks) and the same mutation semantics, including bulk capture with undo, reflow preview/apply/undo, soft delete with the 30-minute undo, and restore.
-- IDs: `LocalStore` exposes `_id` as a client UUID. The `Id<"tasks">` brand is widened to a `TaskId` type used throughout the mobile code.
+- IDs: `LocalStore` exposes `_id` as a client UUID. `Id<"tasks">` is a branded string at runtime, so local IDs carry the same brand and no mobile type changes. The upload remaps them to server IDs (§5).
 
 ### 2. Shared domain modules
 Ordering and position, deadline/time validation, the lifecycle interpretation, the undo window and reflow planning move into pure modules that `convex/` and `LocalStore` both import. **This touches `tasks.ts`, the production path for web, CLI and the HTTP API.** Every extraction ships with parity tests against the current server behavior before any local code uses it.
