@@ -514,8 +514,8 @@ const styles = createThemedStyles({
     paddingVertical: spacing.sm - 2,
     borderRadius: radii.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.textPrimary,
-    backgroundColor: colors.textPrimary,
+    borderColor: colors.accent,
+    backgroundColor: colors.accent,
   },
   solidButtonText: {
     ...typography.bodyMd,
@@ -540,8 +540,8 @@ const styles = createThemedStyles({
     borderColor: colors.borderSubtle,
   },
   chipActive: {
-    backgroundColor: colors.textPrimary,
-    borderColor: colors.textPrimary,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   chipText: {
     ...typography.bodyMd,
