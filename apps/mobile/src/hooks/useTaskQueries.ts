@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { recordDiagnosticEvent } from "../lib/diagnostics";
 import { collectServerImageIds } from "../lib/taskImageLibrary";
-import { useQuery } from "convex/react";
+import { useStoreQuery } from "../store";
 import { api } from "../../../../convex/_generated/api";
 import type { MobileTask } from "../components/TaskCard";
 import { addDays, toIsoDate } from "../lib/dates";
@@ -106,12 +106,12 @@ export function useTaskQueries({
   const { today, tomorrow, weekEnd, queryEndDate } = buildTimelineWindow(new Date());
   const imageObservedAt = useImageObservedAt(isAuthenticated && includeImages);
 
-  const inboxQuery = useQuery(
+  const inboxQuery = useStoreQuery(
     api.tasks.listTasks,
     isAuthenticated ? { status: "inbox" } : "skip"
   );
 
-  const timelineQuery = useQuery(
+  const timelineQuery = useStoreQuery(
     api.tasks.getTimeline,
     // Omit startDate so overdue tasks (deadline < today) are still surfaced.
     // The args stay identical all day, so this subscription never re-runs when
@@ -119,7 +119,7 @@ export function useTaskQueries({
     isAuthenticated ? { endDate: nearTimelineEnd ?? queryEndDate } : "skip"
   );
   const laterStartDate = nearTimelineEnd ? nextIsoDate(nearTimelineEnd) : null;
-  const laterTimelineQuery = useQuery(
+  const laterTimelineQuery = useStoreQuery(
     api.tasks.getTimeline,
     isAuthenticated && includeLaterTimeline && laterStartDate
       ? { startDate: laterStartDate, endDate: TIMELINE_FAR_FUTURE }
@@ -127,20 +127,20 @@ export function useTaskQueries({
   );
   const wantsLaterTimeline = isAuthenticated && includeLaterTimeline && laterStartDate !== null;
 
-  const completedHistoryQuery = useQuery(
+  const completedHistoryQuery = useStoreQuery(
     api.tasks.listTasks,
     isAuthenticated && includeCompletedHistory ? { status: "completed" } : "skip"
   );
   // Finished today (by completedAt, local midnight to midnight), whatever the
   // deadline. Bounds derive from the date key, so args stay stable all day.
   const { startMs: dayStartMs, endMs: dayEndMs } = localDayBounds(today);
-  const completedTodayQuery = useQuery(
+  const completedTodayQuery = useStoreQuery(
     api.tasks.listTodayCompletedTasks,
     isAuthenticated && includeCompletedToday && !includeCompletedHistory
       ? { dayStartMs, dayEndMs }
       : "skip"
   );
-  const imageCollectionsQuery = useQuery(
+  const imageCollectionsQuery = useStoreQuery(
     api.taskImages.listWorkspaceImageCollections,
     isAuthenticated && includeImages ? { observedAt: imageObservedAt } : "skip"
   );

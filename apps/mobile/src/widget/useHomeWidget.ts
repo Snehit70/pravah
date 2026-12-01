@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { AppState, Linking } from "react-native";
-import { useMutation } from "convex/react";
+import { useStoreMutation } from "../store";
 import { api } from "../../../../convex/_generated/api";
 import type { MobileTask } from "../components/TaskCard";
 import { classifyError, mobileLogger } from "../lib/logger";
@@ -133,7 +133,7 @@ export function useHomeWidgetSync(options: SyncOptions): void {
     void clearHomeWidgets();
   }, [sessionLoading, signedIn, supported]);
 
-  const completeFromWidget = useMutation(api.tasks.completeTaskFromWidget);
+  const completeFromWidget = useStoreMutation(api.tasks.completeTaskFromWidget);
   const completeRef = useRef(completeFromWidget);
   useEffect(() => {
     completeRef.current = completeFromWidget;
