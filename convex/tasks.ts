@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import type { PaginationOptions } from "convex/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { requireTokenIdentifier } from "./authHelpers";
+import { cloudAccessEnforced, ownerHasCloudAccess, requireTokenIdentifier } from "./authHelpers";
 import { runIdempotentMutation } from "./automationIdempotency";
 import { claimStagedImagesForTask, getClaimedTaskForUpload } from "./taskImages";
 import { ensureTaskImageCleanupTombstone } from "./taskImageCleanup";
@@ -946,6 +946,10 @@ export const completeTaskFromWidget = mutation({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return "unauthenticated" as const;
+    // The widget treats an owner without cloud access as signed out.
+    if (cloudAccessEnforced() && !(await ownerHasCloudAccess(ctx, identity.tokenIdentifier))) {
+      return "unauthenticated" as const;
+    }
     const taskId = ctx.db.normalizeId("tasks", args.taskId);
     const task = taskId ? await ctx.db.get(taskId) : null;
     if (!task || task.ownerTokenIdentifier !== identity.tokenIdentifier) return "not_found" as const;

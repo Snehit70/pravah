@@ -1,7 +1,8 @@
+import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { query, type MutationCtx } from "./_generated/server";
-import { mutation } from "./writeServer";
-import { requireIdentity, requireTokenIdentifier } from "./authHelpers";
+import { internalQuery, query, type MutationCtx } from "./_generated/server";
+import { internalMutation, mutation } from "./writeServer";
+import { cloudAccessEnforced, ownerHasCloudAccess, requireIdentity, requireTokenIdentifier } from "./authHelpers";
 
 export type CloudAccessState = "none" | "pending" | "approved";
 
@@ -77,16 +78,101 @@ export const requestCloudAccess = mutation({
   },
 });
 
-/** The signed-in user's cloud-sync state. Reads one row by index. */
+/**
+ * The signed-in user's cloud-sync state. Reads one row by index. Ungated, so
+ * an unapproved user can see their request. `enforced` says whether the
+ * server turns unapproved users away; clients show a pending screen then.
+ */
 export const getAccessState = query({
   args: {},
   handler: async (ctx) => {
-    const tokenIdentifier = await requireTokenIdentifier(ctx);
+    const { tokenIdentifier } = await requireIdentity(ctx);
     const user = await ctx.db
       .query("users")
       .withIndex("by_token", (q) => q.eq("tokenIdentifier", tokenIdentifier))
       .unique();
-    return { state: cloudAccessState(user), requestedAt: user?.cloudAccessRequestedAt };
+    return {
+      state: cloudAccessState(user),
+      requestedAt: user?.cloudAccessRequestedAt,
+      enforced: cloudAccessEnforced(),
+    };
+  },
+});
+
+/** The access check for actions, which have no database. */
+export const hasCloudAccess = internalQuery({
+  args: { tokenIdentifier: v.string() },
+  handler: (ctx, { tokenIdentifier }) => ownerHasCloudAccess(ctx, tokenIdentifier),
+});
+
+type OwnerCtx = Pick<MutationCtx, "db">;
+
+/**
+ * The first owner after `after` in each owner-scoped table that marks cloud
+ * use. `gt` skips rows with no owner (they sort before every string).
+ */
+const NEXT_OWNER: Array<(ctx: OwnerCtx, after: string) => Promise<string | undefined>> = [
+  async (ctx, after) =>
+    (await ctx.db.query("tasks").withIndex("by_owner", (q) => q.gt("ownerTokenIdentifier", after)).first())
+      ?.ownerTokenIdentifier,
+  async (ctx, after) =>
+    (await ctx.db.query("goals").withIndex("by_owner", (q) => q.gt("ownerTokenIdentifier", after)).first())
+      ?.ownerTokenIdentifier,
+  async (ctx, after) =>
+    (
+      await ctx.db
+        .query("automationCredentials")
+        .withIndex("by_owner", (q) => q.gt("ownerTokenIdentifier", after))
+        .first()
+    )?.ownerTokenIdentifier,
+  async (ctx, after) =>
+    (await ctx.db.query("googleAccounts").withIndex("by_owner", (q) => q.gt("ownerTokenIdentifier", after)).first())
+      ?.ownerTokenIdentifier,
+];
+
+/**
+ * Approves everyone who used the cloud before the gate, so turning it on
+ * locks no one out. Run it before setting `CLOUD_ACCESS_ENFORCED`, and again
+ * right before, to catch sign-ups in between:
+ * `npx convex run users:backfillCloudAccess`. Idempotent.
+ *
+ * Approved: every owner with Tasks, Goals, automation credentials or a
+ * Google account, and every users row that never asked for access (they
+ * signed up on the cloud before local mode existed). Not approved: users
+ * whose only trace is a sync request from a local workspace, and rows set
+ * to `false` by hand.
+ */
+export const backfillCloudAccess = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const owners = new Set<string>();
+    for (const nextOwner of NEXT_OWNER) {
+      // Skip ahead one owner at a time instead of reading every row.
+      let owner = await nextOwner(ctx, "");
+      while (owner !== undefined) {
+        owners.add(owner);
+        owner = await nextOwner(ctx, owner);
+      }
+    }
+
+    let approved = 0;
+    let created = 0;
+    const users = await ctx.db.query("users").collect();
+    const seen = new Set<string>();
+    for (const user of users) {
+      seen.add(user.tokenIdentifier);
+      if (user.cloudAccess !== undefined) continue;
+      const usedCloud = owners.has(user.tokenIdentifier) || user.cloudAccessRequestedAt === undefined;
+      if (!usedCloud) continue;
+      await ctx.db.patch(user._id, { cloudAccess: true });
+      approved += 1;
+    }
+    for (const owner of owners) {
+      if (seen.has(owner)) continue;
+      await ctx.db.insert("users", { tokenIdentifier: owner, cloudAccess: true });
+      created += 1;
+    }
+    return { owners: owners.size, approved, created };
   },
 });
 
