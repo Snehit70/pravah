@@ -40,8 +40,18 @@ function convexDriver(): Driver {
   return driverFrom(t.query as unknown as Call, t.mutation as unknown as Call);
 }
 
+/**
+ * convex-test numbers IDs in creation order, so anything sorted by an ID
+ * field comes out in creation order there. Sequential local IDs keep that
+ * order, so the scripts compare behaviour rather than random ID order.
+ */
+function newLocalDatabase() {
+  let seq = 0;
+  return new LocalDatabase(indexCatalogFromSchema(schema), [], () => (seq += 1).toString(36).padStart(26, "0"));
+}
+
 function localRuntime() {
-  const db = new LocalDatabase(indexCatalogFromSchema(schema));
+  const db = newLocalDatabase();
   return new LocalRuntime({
     db,
     modules: localModules,
@@ -266,11 +276,29 @@ async function onConvex(script: DbScript) {
 }
 
 async function onLocal(script: DbScript) {
-  const db = new LocalDatabase(indexCatalogFromSchema(schema));
+  const db = newLocalDatabase();
   const tx = db.begin(true);
   const result = await script(tx.api as unknown as Db);
   tx.commit();
   return result;
+}
+
+/** Runs each step in its own transaction, as separate Convex functions would. */
+type DbSession = (step: <T>(script: (db: Db) => Promise<T>) => Promise<T>) => Promise<unknown>;
+
+async function expectDbSessionParity(session: DbSession) {
+  const t = convexTest(schema, modules);
+  const server = normalizer()(await session((script) => t.run((ctx) => script(ctx.db as unknown as Db))));
+  const db = newLocalDatabase();
+  const local = normalizer()(
+    await session(async (script) => {
+      const tx = db.begin(true);
+      const result = await script(tx.api as unknown as Db);
+      tx.commit();
+      return result;
+    }),
+  );
+  expect(local).toEqual(server);
 }
 
 async function expectDbParity(script: DbScript) {
@@ -333,18 +361,24 @@ describe("local database matches Convex query semantics", () => {
   });
 
   it("paginates with continue cursors until done", async () => {
-    await expectDbParity(async (db) => {
-      for (let position = 0; position < 5; position += 1) {
-        await db.insert("tasks", { ...baseTask, title: `t${position}`, position });
-      }
+    // Convex allows one paginate() per function, so each page is its own run.
+    await expectDbSessionParity(async (step) => {
+      await step(async (db) => {
+        for (let position = 0; position < 5; position += 1) {
+          await db.insert("tasks", { ...baseTask, title: `t${position}`, position });
+        }
+      });
       const pages: unknown[] = [];
       let cursor: string | null = null;
       for (let i = 0; i < 5; i += 1) {
-        const result: PaginationResult<Doc<"tasks">> = await db
-          .query("tasks")
-          .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", OWNER))
-          .order("desc")
-          .paginate({ numItems: 2, cursor });
+        const pageCursor: string | null = cursor;
+        const result: PaginationResult<Doc<"tasks">> = await step((db) =>
+          db
+            .query("tasks")
+            .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", OWNER))
+            .order("desc")
+            .paginate({ numItems: 2, cursor: pageCursor }),
+        );
         pages.push({ titles: result.page.map((r) => r.title), isDone: result.isDone });
         if (result.isDone) break;
         cursor = result.continueCursor;
@@ -411,7 +445,7 @@ describe("local runtime guarantees", () => {
   });
 
   it("runs scheduled local functions after the commit and drops server-only ones", async () => {
-    const db = new LocalDatabase(indexCatalogFromSchema(schema));
+    const db = newLocalDatabase();
     const timers: Array<() => void> = [];
     const runtime = new LocalRuntime({
       db,
@@ -438,7 +472,7 @@ describe("local runtime guarantees", () => {
 
   it("returns null for handlers that return undefined and strips undefined fields", async () => {
     const runtime = new LocalRuntime({
-      db: new LocalDatabase(indexCatalogFromSchema(schema)),
+      db: newLocalDatabase(),
       modules: {},
       identity: { tokenIdentifier: OWNER, subject: OWNER, issuer: "local" },
       overrides: {
@@ -452,7 +486,7 @@ describe("local runtime guarantees", () => {
   });
 
   it("keeps stored documents isolated from handler mutation", async () => {
-    const db = new LocalDatabase(indexCatalogFromSchema(schema));
+    const db = newLocalDatabase();
     const tx = db.begin(true);
     const id = await tx.api.insert("tasks", { ...baseTask, title: "x", position: 1, tags: ["a"] });
     tx.commit();

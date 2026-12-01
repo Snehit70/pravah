@@ -18,14 +18,14 @@ export type DocChange = { table: string; id: string; doc: LocalDoc | null };
 export type IndexCatalog = ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>;
 
 type SchemaLike = {
-  tables: Record<string, { export(): { indexes: Array<{ indexDescriptor: string; fields: string[] }> } }>;
+  tables: Record<string, { " indexes"(): Array<{ indexDescriptor: string; fields: string[] }> }>;
 };
 
 export function indexCatalogFromSchema(schema: SchemaLike): IndexCatalog {
   const catalog = new Map<string, Map<string, readonly string[]>>();
   for (const [table, definition] of Object.entries(schema.tables)) {
     const indexes = new Map<string, readonly string[]>();
-    for (const { indexDescriptor, fields } of definition.export().indexes) {
+    for (const { indexDescriptor, fields } of definition[" indexes"]()) {
       indexes.set(indexDescriptor, fields);
     }
     catalog.set(table, indexes);
