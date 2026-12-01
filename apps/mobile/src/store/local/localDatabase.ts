@@ -394,6 +394,8 @@ export class LocalTransaction {
   readonly db: LocalDatabase;
   private readonly writable: boolean;
   private readonly writes = new Map<string, DocChange>();
+  /** Tables this transaction read, so subscribers re-run only when they change. */
+  readonly readTables = new Set<string>();
 
   constructor(db: LocalDatabase, writable: boolean) {
     this.db = db;
@@ -401,12 +403,14 @@ export class LocalTransaction {
   }
 
   private read(table: string, id: string): LocalDoc | null {
+    this.readTables.add(table);
     const write = this.writes.get(id);
     if (write) return write.doc;
     return this.db.committed(table, id);
   }
 
   scan(table: string): LocalDoc[] {
+    this.readTables.add(table);
     const rows: LocalDoc[] = [];
     for (const doc of this.db.committedDocs(table)) {
       if (!this.writes.has(doc._id)) rows.push(doc);
@@ -515,12 +519,16 @@ export class LocalTransaction {
     },
   };
 
+  /** What committing would change. Inserting then deleting a document is no change. */
+  changes(): DocChange[] {
+    return [...this.writes.values()].filter(
+      ({ table, id, doc }) => doc !== null || this.db.committed(table, id) !== null,
+    );
+  }
+
   /** Applies the overlay and returns what changed. */
   commit(): DocChange[] {
-    const changes = [...this.writes.values()].filter(({ table, id, doc }) => {
-      const before = this.db.committed(table, id);
-      return doc !== null || before !== null;
-    });
+    const changes = this.changes();
     this.db.apply(changes);
     this.writes.clear();
     return changes;

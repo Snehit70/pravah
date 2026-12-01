@@ -88,7 +88,10 @@ export type LocalRuntimeOptions = {
   modules: LocalModules;
   identity: LocalIdentity;
   overrides?: Record<string, LocalOverride>;
-  /** Called with every commit's changes before listeners hear about it. */
+  /**
+   * Writes a commit's changes to durable storage before they reach memory.
+   * If it throws, the mutation fails and nothing changes.
+   */
   persist?: (changes: readonly DocChange[]) => void;
   /** Starts a scheduled call. Tests pass a manual scheduler. */
   schedule?: (delayMs: number, run: () => void) => void;
@@ -168,6 +171,31 @@ export class LocalRuntime {
     return this.call("action", getFunctionName(ref), normalizeArgs(args)) as Promise<Ref["_returnType"]>;
   }
 
+  /**
+   * Runs a query and reports the tables it read, including when it throws,
+   * so a subscriber knows which commits can change its answer.
+   */
+  observeQuery(
+    name: string,
+    args: Record<string, Value>,
+  ): Promise<{ ok: true; value: unknown; tables: ReadonlySet<string> } | { ok: false; error: unknown; tables: ReadonlySet<string> }> {
+    let found: ReturnType<LocalRuntime["resolve"]>;
+    try {
+      found = this.resolve("query", name);
+    } catch (error) {
+      return Promise.resolve({ ok: false, error, tables: new Set<string>() });
+    }
+    return this.enqueue(async () => {
+      const tx = this.options.db.begin(false);
+      try {
+        const value = await this.invoke(found.handler, this.transactionCtx(tx, "query", []), normalizeArgs(args));
+        return { ok: true as const, value, tables: tx.readTables };
+      } catch (error) {
+        return { ok: false as const, error, tables: tx.readTables };
+      }
+    });
+  }
+
   /** Resolves once every queued query and mutation has finished. */
   async idle() {
     let current: Promise<unknown>;
@@ -223,10 +251,20 @@ export class LocalRuntime {
     const result = await this.invoke(handler, this.transactionCtx(tx, kind, scheduled), args);
     if (kind === "query") return result;
 
-    const changes = tx.commit();
+    const changes = tx.changes();
+    if (changes.length > 0) this.options.persist?.(changes);
+    tx.commit();
     if (changes.length > 0) {
-      this.options.persist?.(changes);
-      for (const listener of this.listeners) listener(changes);
+      for (const listener of this.listeners) {
+        try {
+          listener(changes);
+        } catch (error) {
+          // The commit stands; a broken subscriber must not fail the caller.
+          queueMicrotask(() => {
+            throw error;
+          });
+        }
+      }
     }
     for (const call of scheduled) this.startScheduled(call);
     return result;
