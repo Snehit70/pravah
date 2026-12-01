@@ -134,6 +134,12 @@ As built (slice 6):
 - The review queue, import ledger (keyed on the Google `sub`) and intake undo all live in SQLite.
 - Images: stored in the app document directory, with collections in SQLite. No budget.
 
+As built (slice 7, `localImageOverrides.ts`):
+- The image records run through the server's own `taskImages` mutations on the device, so collections, ordering, captions, removal and recovery behave as they do in the cloud.
+- The coordinator is unchanged. Only its provider steps differ. `issueUploadGrant` opens an attempt and returns a grant for `local://task-images`. `uploadLocally` refuses any other grant and moves no bytes. `submitUploadResult` marks the record ready with the size recorded when the image was staged. The coordinator then archives the source into the image library, as it does after a cloud upload.
+- `reconcileUploadAttempt` resets an attempt that outlived its call (the app was killed during it). `resolveTaskImage` never returns a URL: the library on the phone is the only copy.
+- No budget query, no budget notice and no Cloudinary cleanup. Scheduled follow-ups (attempt expiry, purge after the recovery window) run in process and are lost when the app closes. Reconcile on foreground covers expiry. The library prune drops the bytes of purged images, and leftover records stay small.
+
 ### 7. Server access gate
 - `users.cloudAccess: optional(boolean)` and `users.cloudAccessRequestedAt: optional(number)`.
 - `requestCloudAccess`, `getAccessState` and the auth endpoints are always reachable. Public release endpoints stay public.
@@ -184,7 +190,7 @@ As built (slice 6):
 4. **Local runtime.** `LocalDatabase` and `LocalRuntime` run the `tasks`, `goals`, `goalProgress` and `overdueReflow` functions on the device, with parity tests against `convex-test` (§2). Not wired into the app yet.
 5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations. The flag is `EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1` in a dev build: tasks and goals come from the device, and every function the device cannot run still goes to Convex (`withCloudFallback`). Release builds ignore it. Real local mode (slice 6) has no fallback.
 6. **Local boot and de-gating.** The stored mode, the login button with the reinstall guard, the mode gate with no Convex provider in local mode, the widget headless path, the snapshot guard, export, Danger Zone, locked-feature blur. Behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1`.
-7. **Local images.**
+7. **Local images.** The image functions run on the device, with local overrides for the four provider actions. Images keep working in local mode with nothing sent anywhere.
 8. **Local Gmail/Calendar (on-device).**
 9. **Request → approve → upload.** Raw-import mutation, ID map and remap, resumable batches, image upload, Google re-link.
 10. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.

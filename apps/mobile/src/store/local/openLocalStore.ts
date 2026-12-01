@@ -3,6 +3,7 @@ import schema from "../../../../../convex/schema";
 import { describeErrorForDiagnostics, mobileLogger } from "../../lib/logger";
 import type { PravahStore } from "../types";
 import { indexCatalogFromSchema, LocalDatabase } from "./localDatabase";
+import { localImageOverrides } from "./localImageOverrides";
 import { localModules } from "./localModules";
 import { LocalRuntime } from "./localRuntime";
 import { createLocalStore } from "./localStore";
@@ -39,6 +40,7 @@ export async function openLocalStore(options: OpenLocalStoreOptions = {}): Promi
   const runtime = new LocalRuntime({
     db,
     modules: localModules,
+    overrides: localImageOverrides,
     identity: { tokenIdentifier, subject: persistence.deviceId, issuer: "local" },
     persist: (changes) => persistence.write(changes),
     onScheduledError: (name, error) => mobileLogger.warn("local.scheduled_failed", { name, ...describeErrorForDiagnostics(error) }),

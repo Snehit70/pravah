@@ -30,6 +30,7 @@ import {
 import { convexStore } from "./src/store/convexStore";
 import { CloudSessionSource } from "./src/lib/sessionSource";
 import { deleteLocalWorkspace, openLocalWorkspace } from "./src/store/local/localWorkspace";
+import { uploadLocally } from "./src/store/local/localImageOverrides";
 import {
   ActiveWorkspaceContext,
   loadWorkspaceMode,
@@ -210,7 +211,7 @@ function MobileApp() {
   const { markInteractive } = useObserve();
   const convex = useStoreClient();
   const confirm = useConfirm();
-  // False in local mode: images, Google, and agent features need the cloud.
+  // False in local mode: Google and agent features need the cloud.
   const cloudFeatures = useCloudFeatures();
   const storedWorkspaceMode = useWorkspaceMode();
   const insets = useSafeAreaInsets();
@@ -393,11 +394,10 @@ function MobileApp() {
     includeLaterTimeline,
     includeCompletedToday: activeTab === "timeline",
     includeImages:
-      cloudFeatures &&
-      (activeTab === "inbox" ||
-        activeTab === "timeline" ||
-        activeTab === "goals" ||
-        activeTab === "insights"),
+      activeTab === "inbox" ||
+      activeTab === "timeline" ||
+      activeTab === "goals" ||
+      activeTab === "insights",
   });
   const taskImageBudgetStatus = useStoreQuery(
     api.taskImageBudget.getOwnerBudgetStatus,
@@ -562,8 +562,10 @@ function MobileApp() {
           }
           return { status: result.status, attempt: result.attempt };
         },
-        upload: uploadPreparedTaskImage,
-        abortUpload: ({ uploadId }) => abortPreparedTaskImageUpload(uploadId),
+        // Local mode keeps images on the phone: the upload is a no-op and
+        // the device marks the record ready (localImageOverrides.ts).
+        upload: cloudFeatures ? uploadPreparedTaskImage : uploadLocally,
+        abortUpload: cloudFeatures ? ({ uploadId }) => abortPreparedTaskImageUpload(uploadId) : undefined,
         discardUnclaimedUpload: ({ uploadId }) => discardUnclaimedUploadMutation({ uploadId }).then(() => undefined),
         verify: async (result) => {
           const startedAt = performance.now();
@@ -576,6 +578,7 @@ function MobileApp() {
           markTaskImageUploadFailedMutation({ uploadId, failureCode, attempt }).then(() => undefined),
       }),
     [
+      cloudFeatures,
       issueTaskImageGrant,
       reconcileTaskImageAttempt,
       markTaskImageUploadFailedMutation,
@@ -658,7 +661,7 @@ function MobileApp() {
       cancelled = true;
     };
   }, [retainedImageIds, retainedImageKey, taskImageCoordinator]);
-  const sessionUserId = cloudFeatures ? session?.user?.id : undefined;
+  const sessionUserId = session?.user?.id;
   useEffect(() => {
     if (!sessionUserId) {
       taskImageCoordinator.setForeground(false);
@@ -768,16 +771,13 @@ function MobileApp() {
       const payload = await buildTaskMetadataExport({
         tasks: [...displayInboxTasks, ...displayScheduledTasks, ...displayCompletedTasks],
         loadImageCollection: (taskId) =>
-          cloudFeatures
-            ? convex.query(api.taskImages.getTaskImageCollection, { taskId })
-            : Promise.resolve(null),
+          convex.query(api.taskImages.getTaskImageCollection, { taskId }),
       });
       await Share.share({ message: JSON.stringify(payload, null, 2) });
     } catch {
       showToast({ kind: "error", message: "Could not share tasks export." });
     }
   }, [
-    cloudFeatures,
     convex,
     displayCompletedTasks,
     displayInboxTasks,
@@ -1764,7 +1764,7 @@ function MobileApp() {
         onBulkAdd={handleBulkAddTasks}
         isValidDeadline={normalizeDeadlineInput}
         onSheetChange={setIsAddSheetOpen}
-        taskImageCoordinator={cloudFeatures ? taskImageCoordinator : undefined}
+        taskImageCoordinator={taskImageCoordinator}
       />
       <EditTaskSheet
         ref={editTaskSheetRef}
@@ -1778,7 +1778,7 @@ function MobileApp() {
         onDelete={deleteTaskWithImagePause}
         resolveTaskImage={resolveTaskImage}
         imageCollections={imageCollections}
-        taskImageCoordinator={cloudFeatures ? taskImageCoordinator : undefined}
+        taskImageCoordinator={taskImageCoordinator}
         onReorderTaskImages={({ taskId, orderedTaskImageIds, expectedRevision }) => {
           return reorderTaskImagesMutation({
             taskId,
@@ -1842,7 +1842,7 @@ function MobileApp() {
             return result;
           });
         }}
-        onSelectTaskImage={cloudFeatures ? ({ taskId, expectedRevision, kind, source }) => {
+        onSelectTaskImage={({ taskId, expectedRevision, kind, source }) => {
           return (async () => {
             let selectedUploadIds: string[] = [];
             try {
@@ -1906,7 +1906,7 @@ function MobileApp() {
               return undefined;
             }
           })();
-        } : undefined}
+        }}
         onRetryTaskImage={async ({ taskId, taskImageId, onState, failure, attempt }) => {
           const emitState = (state: {
             taskImageId?: string;
