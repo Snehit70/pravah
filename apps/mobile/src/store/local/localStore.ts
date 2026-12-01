@@ -63,7 +63,7 @@ export function createLocalStore(runtime: LocalRuntime): PravahStore & { dispose
       const name = getFunctionName(mutation);
       return useMemo(() => {
         const ref = makeFunctionReference<"mutation">(name);
-        const run = ((args?: Record<string, unknown>) => runtime.mutation(ref, args)) as ReactMutation<typeof mutation>;
+        const run = ((args?: Record<string, unknown>) => runtime.mutation(ref, args)) as unknown as ReactMutation<typeof mutation>;
         run.withOptimisticUpdate = () => run;
         return run;
       }, [name]);
