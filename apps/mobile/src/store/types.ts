@@ -35,4 +35,7 @@ export interface PravahStore {
     options: { initialNumItems: number },
   ): UsePaginatedQueryReturnType<Query>;
   useClient(): StoreClient;
+  /** Whether functions may run now: Convex's auth state in the cloud, always
+   *  ready on the device. */
+  useAuth(): { isAuthenticated: boolean; isLoading: boolean };
 }

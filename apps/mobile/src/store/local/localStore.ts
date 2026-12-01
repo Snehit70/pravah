@@ -41,6 +41,9 @@ function unwrap(state: QueryState | undefined) {
 
 type PageResult = { page: unknown[]; isDone: boolean };
 
+/** The device workspace has no sign-in to wait for. */
+const LOCAL_AUTH = { isAuthenticated: true, isLoading: false };
+
 export function createLocalStore(runtime: LocalRuntime): PravahStore & { dispose(): void } {
   const cache = new LocalQueryCache(runtime);
 
@@ -127,6 +130,10 @@ export function createLocalStore(runtime: LocalRuntime): PravahStore & { dispose
 
     useClient() {
       return client;
+    },
+
+    useAuth() {
+      return LOCAL_AUTH;
     },
 
     dispose() {

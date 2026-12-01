@@ -77,7 +77,7 @@ A `PravahStore` interface (`apps/mobile/src/store`): tasks, goals, goal links, g
 ### 2. The server functions run on the device
 *Revised during implementation (slice 4). The council asked for pure domain modules extracted from `tasks.ts` and shared with `LocalStore`. The build runs the registered Convex functions instead, which leaves the web, CLI and HTTP code untouched.*
 
-Every Convex registration keeps its handler as `_handler`. `LocalRuntime` (`apps/mobile/src/store/local/`) looks a function reference up by name (`tasks:addTask`) in a fixed module list (`localModules.ts`: `tasks`, `goals`, `goalProgress`, `overdueReflow`) and calls that handler with a ctx backed by `LocalDatabase`:
+Every Convex registration keeps its handler as `_handler`. `LocalRuntime` (`apps/mobile/src/store/local/`) looks a function reference up by name (`tasks:addTask`) in a fixed module list (`localModules.ts`: `tasks`, `goals`, `goalProgress`, `overdueReflow`, plus the image modules from slice 7 and the Google modules from slice 8) and calls that handler with a ctx backed by `LocalDatabase`:
 - `db`: get, insert, patch, replace, delete and `normalizeId`, in both the `(id)` and `(table, id)` forms, plus indexed queries with ranges, `order`, `filter`, `take`, `first`, `unique`, `collect` and cursor `paginate`. Ordering follows Convex: index fields, then `_creationTime`, then `_id`, compared with Convex's own `compareValues`. Index definitions come from `convex/schema.ts`.
 - `auth.getUserIdentity()` returns a device identity, so `requireTokenIdentifier` works unchanged.
 - `scheduler.runAfter`/`runAt` run local functions after the commit, in their own transaction. Server-only follow-ups (image provider cleanup) are dropped.
@@ -140,6 +140,13 @@ As built (slice 7, `localImageOverrides.ts`):
 - `reconcileUploadAttempt` resets an attempt that outlived its call (the app was killed during it). `resolveTaskImage` never returns a URL: the library on the phone is the only copy.
 - No budget query, no budget notice and no Cloudinary cleanup. Scheduled follow-ups (attempt expiry, purge after the recovery window) run in process and are lost when the app closes. Reconcile on foreground covers expiry. The library prune drops the bytes of purged images, and leftover records stay small.
 
+As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
+- *Revised: nothing is ported.* `googleAccounts`, `gmailScan`, `calendarImport`, `intake` and `sync` run unchanged on the device. They already reach Google through `getGoogleAccessToken`. In local mode, `openLocalStore` registers the phone as its token source (`setGoogleAccessTokenSource`), so each call asks the Google Sign-In SDK for an access token instead of refreshing a stored one. The server never registers a source, so its behavior is unchanged.
+- Linking: the Sync page signs in on the phone (`connectGoogleOnDevice`: account picker, then `addScopes` for the missing scopes) and records the account through the device-only `localGoogle:linkAccount` mutation. A reconnect reuses the phone's sign-in when it is the linked account. `createLinkUrl` is cloud-only. `unlink` deletes the row and revokes the phone's grant.
+- One account per local workspace. The mutation refuses a second Google account (`one_google_account`), and the Sync page shows "More Google accounts: sync to unlock" in place of "Link another account". Settings → Sync is no longer locked in local mode.
+- If the phone has since signed in to a different Google account, preview and scan report that account as `reconnect`. Its stored status stays `active`.
+- To check on a device: an Android access token from `getTokens()` can be cached past revocation, and a 401 from Gmail or Calendar then reads as an `error`, not a `reconnect`.
+
 ### 7. Server access gate
 - `users.cloudAccess: optional(boolean)` and `users.cloudAccessRequestedAt: optional(number)`.
 - `requestCloudAccess`, `getAccessState` and the auth endpoints are always reachable. Public release endpoints stay public.
@@ -168,7 +175,7 @@ As built (slice 7, `localImageOverrides.ts`):
 | App updates / What's New | Full (public release endpoints) |
 | Export, diagnostics, Danger Zone | Full |
 | Automation credentials, bootstrap tokens, CLI/agent access | Locked: blurred + "Sync to unlock" |
-| Multi-account Google linking | Locked (pending the Open Decision) |
+| Multi-account Google linking | Locked: one account on the phone, more with sync (default taken from the Open Decision's recommendation) |
 | Multi-device / web | Not available (stated in Account) |
 
 ## Non-Goals
@@ -191,7 +198,7 @@ As built (slice 7, `localImageOverrides.ts`):
 5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations. The flag is `EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1` in a dev build: tasks and goals come from the device, and every function the device cannot run still goes to Convex (`withCloudFallback`). Release builds ignore it. Real local mode (slice 6) has no fallback.
 6. **Local boot and de-gating.** The stored mode, the login button with the reinstall guard, the mode gate with no Convex provider in local mode, the widget headless path, the snapshot guard, export, Danger Zone, locked-feature blur. Behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1`.
 7. **Local images.** The image functions run on the device, with local overrides for the four provider actions. Images keep working in local mode with nothing sent anywhere.
-8. **Local Gmail/Calendar (on-device).**
+8. **Local Gmail/Calendar (on-device).** The Google functions run on the device with the phone's Google sign-in as their token source. One account, linked on the phone; Settings → Sync unlocked in local mode.
 9. **Request → approve → upload.** Raw-import mutation, ID map and remap, resumable batches, image upload, Google re-link.
 10. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
 

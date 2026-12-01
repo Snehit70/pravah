@@ -23,4 +23,7 @@ export const convexStore: PravahStore = {
   useClient() {
     return convexReact.useConvex();
   },
+  useAuth() {
+    return convexReact.useConvexAuth();
+  },
 };
