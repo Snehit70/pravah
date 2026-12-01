@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
-import { useQuery } from "convex/react";
 import * as Updates from "expo-updates";
 import * as Application from "expo-application";
 import { api } from "../../../../convex/_generated/api";
@@ -11,6 +10,8 @@ import {
 } from "../lib/mobileReleaseState";
 import { createMobileUpdateCheck } from "../lib/mobileUpdateCheck";
 import { mobileLogger } from "../lib/logger";
+import { useCloudFeatures } from "../lib/workspaceMode";
+import { useStoreQuery } from "../store";
 
 const RUNNING_VERSION = runningReleaseVersion({
   manifest: Updates.manifest,
@@ -39,10 +40,14 @@ function automaticCheck() {
 }
 
 export function useMobileRelease() {
-  const control = useQuery(api.mobileReleases.getState);
-  const publishedReleasesResult = useQuery(api.mobileReleases.listPublished, {
-    limit: 10,
-  });
+  // Release control lives in Convex. A local workspace never asks, so it
+  // gets no release notes or minimum-runtime gate; OTA checks still run.
+  const cloudFeatures = useCloudFeatures();
+  const control = useStoreQuery(api.mobileReleases.getState, cloudFeatures ? {} : "skip");
+  const publishedReleasesResult = useStoreQuery(
+    api.mobileReleases.listPublished,
+    cloudFeatures ? { limit: 10 } : "skip",
+  );
   const { isUpdatePending, downloadedUpdate, currentlyRunning } =
     Updates.useUpdates();
   const otaCheck = useSyncExternalStore(
@@ -75,7 +80,7 @@ export function useMobileRelease() {
     otaCheck,
     checkForOtaUpdate: checks.check,
     publishedReleases: publishedReleasesResult ?? [],
-    isLoadingPublishedReleases: publishedReleasesResult === undefined,
+    isLoadingPublishedReleases: cloudFeatures && publishedReleasesResult === undefined,
     restartToUpdate,
   };
 }

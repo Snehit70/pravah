@@ -23,6 +23,8 @@ import {
 } from "react-native";
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
 import { useStoreMutation, useStoreQuery } from "../store";
+import { useCloudFeatures } from "../lib/workspaceMode";
+import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import * as SecureStore from "expo-secure-store";
@@ -816,9 +818,13 @@ function TabOrderEditor({
 function SettingsCategoryList({
   onOpenCategory,
   statuses,
+  summaries,
+  locked,
 }: {
   onOpenCategory: (category: SettingsCategoryKey) => void;
   statuses: Record<SettingsCategoryKey, SettingsHomeStatus>;
+  summaries?: Partial<Record<SettingsCategoryKey, string>>;
+  locked?: ReadonlySet<SettingsCategoryKey>;
 }) {
   return (
     <View style={styles.screenBody}>
@@ -827,6 +833,7 @@ function SettingsCategoryList({
           const meta = SETTINGS_CATEGORY_META[category];
           const Icon = SETTINGS_CATEGORY_ICONS[category];
           const status = statuses[category];
+          const isLocked = locked?.has(category) ?? false;
           const isLast = category === SETTINGS_CATEGORY_ORDER[SETTINGS_CATEGORY_ORDER.length - 1];
           return (
             <View key={category}>
@@ -834,9 +841,12 @@ function SettingsCategoryList({
                 onPress={() => onOpenCategory(category)}
                 hitSlop={10}
                 accessibilityRole="button"
-                accessibilityLabel={`Open ${meta.title} settings`}
+                accessibilityLabel={
+                  isLocked ? `${meta.title}: sync to unlock` : `Open ${meta.title} settings`
+                }
                 style={({ pressed }) => [
                   styles.categoryCard,
+                  isLocked && styles.categoryCardLocked,
                   pressed && { opacity: 0.72 },
                 ]}
               >
@@ -848,7 +858,7 @@ function SettingsCategoryList({
                 <View style={styles.categoryCopy}>
                   <Text style={styles.categoryTitle}>{meta.title}</Text>
                   <Text style={styles.categorySummary} numberOfLines={1}>
-                    {meta.summary}
+                    {summaries?.[category] ?? meta.summary}
                   </Text>
                 </View>
                 <View style={styles.categoryMeta}>
@@ -2124,6 +2134,7 @@ type DataSectionProps = {
   onExportTasks: () => void;
   isWiping: boolean;
   onWipeLocalData: () => void;
+  cloudFeatures: boolean;
 };
 
 function DataSection({
@@ -2135,6 +2146,7 @@ function DataSection({
   onExportTasks,
   isWiping,
   onWipeLocalData,
+  cloudFeatures,
 }: DataSectionProps) {
   return (
     <View style={styles.screenBody}>
@@ -2249,7 +2261,9 @@ function DataSection({
           <View style={styles.settingCopy}>
             <Text style={styles.dangerLabel}>Danger zone</Text>
             <Text style={styles.settingHelp}>
-              Wipe locally cached preferences, retry queue, snapshot, and reminder schedule. Server data is untouched.
+              {cloudFeatures
+                ? "Wipe locally cached preferences, retry queue, snapshot, and reminder schedule. Server data is untouched."
+                : "Delete every Task, Goal, and preference on this device. They are not stored anywhere else."}
             </Text>
           </View>
         </View>
@@ -2258,12 +2272,12 @@ function DataSection({
           disabled={isWiping}
           hitSlop={12}
           accessibilityRole="button"
-          accessibilityLabel="Wipe local data"
+          accessibilityLabel={cloudFeatures ? "Wipe local data" : "Delete everything on this device"}
           style={({ pressed }) => [styles.sectionFootAction, pressed && { opacity: 0.6 }]}
         >
           <WipeLocalIconAsset color={colors.error} width={15} height={15} />
           <Text style={[styles.dangerActionText, isWiping && styles.inlineActionDisabled]}>
-            {isWiping ? "Wiping…" : "Wipe local data"}
+            {isWiping ? "Wiping…" : cloudFeatures ? "Wipe local data" : "Delete everything"}
           </Text>
         </Pressable>
 
@@ -2275,6 +2289,62 @@ function DataSection({
 type AccountSectionProps = {
   onSignOut: () => void;
 };
+
+function LocalAccountSection() {
+  return (
+    <View style={styles.screenBody}>
+      <View style={[styles.settingBlock, styles.sectionCard]}>
+        <Text style={styles.settingLabel}>On this device</Text>
+        <Text style={styles.settingHelp}>
+          You are using Pravah without an account. Your Tasks and Goals are stored only on this phone and are never sent to Pravah's servers.
+        </Text>
+        <Text style={styles.settingHelp}>
+          Uninstalling the app or deleting everything in Data & diagnostics removes them for good. Export them from Data & diagnostics to keep a copy.
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+const LOCKED_FEATURES = {
+  cli: {
+    title: "Access tokens",
+    body: "The pravah CLI and outside agents reach your Tasks through the cloud. They unlock once this workspace syncs.",
+    rows: ["CLI tokens", "Agent access", "Task writes"],
+  },
+  sync: {
+    title: "Google sync",
+    body: "Linking Google accounts, Gmail review, and Calendar import need a synced workspace in this version.",
+    rows: ["Google accounts", "Calendar import", "Gmail review"],
+  },
+} as const;
+
+/** A cloud feature shown, dimmed and blurred, to a workspace that is not synced. */
+function LockedSection({ feature }: { feature: keyof typeof LOCKED_FEATURES }) {
+  const copy = LOCKED_FEATURES[feature];
+  return (
+    <View style={styles.screenBody}>
+      <View style={[styles.sectionCard, styles.lockedCard]}>
+        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          {copy.rows.map((row, index) => (
+            <View key={row}>
+              <View style={styles.lockedRow}>
+                <Text style={styles.settingLabel}>{row}</Text>
+                <View style={styles.lockedBar} />
+              </View>
+              {index < copy.rows.length - 1 ? <View style={styles.sectionDivider} /> : null}
+            </View>
+          ))}
+        </View>
+        <BlurView intensity={18} tint="dark" style={StyleSheet.absoluteFill} />
+        <View style={styles.lockedOverlay}>
+          <Text style={styles.lockedTitle}>Sync to unlock</Text>
+          <Text style={styles.lockedBody}>{copy.body}</Text>
+        </View>
+      </View>
+    </View>
+  );
+}
 
 function AccountSection({ onSignOut }: AccountSectionProps) {
   return (
@@ -2370,6 +2440,7 @@ function renderDetailScreen(
     onSignOut: () => void;
     isWiping: boolean;
     onWipeLocalData: () => void;
+    cloudFeatures: boolean;
     mobileRelease: ReturnType<typeof useMobileRelease>;
     onOpenWhatsNew: () => void;
     onOpenSyncPage: (page: SettingsSyncPage) => void;
@@ -2389,6 +2460,7 @@ function renderDetailScreen(
         />
       );
     case "cli":
+      if (!props.cloudFeatures) return <LockedSection feature="cli" />;
       return (
         <CliCredentialsSection
           automationCredentials={props.automationCredentials}
@@ -2411,6 +2483,7 @@ function renderDetailScreen(
         />
       );
     case "sync":
+      if (!props.cloudFeatures) return <LockedSection feature="sync" />;
       return (
         <SyncSection
           showToast={props.showToast}
@@ -2427,6 +2500,7 @@ function renderDetailScreen(
     case "data":
       return <DataSection {...props} />;
     case "account":
+      if (!props.cloudFeatures) return <LocalAccountSection />;
       return <AccountSection onSignOut={props.onSignOut} />;
     case "about":
       if (navigation.page === "whats-new") {
@@ -2560,13 +2634,16 @@ export function SettingsSheet({
   const updateCredential = useStoreMutation(api.automation.updateCredential);
   const deleteCredential = useStoreMutation(api.automation.deleteCredential);
   const cancelBootstrapToken = useStoreMutation(api.automation.cancelBootstrapToken);
-  const googleAccounts = useStoreQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip")?.accounts ?? [];
+  const cloudFeatures = useCloudFeatures();
+  // Cloud-only reads never run for a workspace that lives on the device.
+  const canReadCloud = isAuthenticated && cloudFeatures;
+  const googleAccounts = useStoreQuery(api.googleAccounts.list, canReadCloud ? {} : "skip")?.accounts ?? [];
   // Both automation queries require auth on the server; the sheet stays
   // mounted through the optimistic shell and sign-out, so they must skip
   // until the session is live or requireIdentity red-screens the app.
   const automationCredentialsResult = useStoreQuery(
     api.automation.listCredentials,
-    isAuthenticated ? {} : "skip",
+    canReadCloud ? {} : "skip",
   );
   const automationCredentials = useMemo(
     () => automationCredentialsResult ?? [],
@@ -2574,7 +2651,7 @@ export function SettingsSheet({
   );
   const pendingBootstrapTokensResult = useStoreQuery(
     api.automation.listBootstrapTokens,
-    isAuthenticated ? {} : "skip",
+    canReadCloud ? {} : "skip",
   );
   const pendingBootstrapTokens = useMemo(
     () => pendingBootstrapTokensResult ?? [],
@@ -2777,13 +2854,23 @@ export function SettingsSheet({
   }, [confirm, isClearingRetryQueue, showToast]);
 
   const handleWipeLocalData = useCallback(async () => {
-    const confirmed = await confirm({
-      title: "Wipe local data?",
-      message:
-        "Preferences, retry queue, snapshot, and reminder schedule on this device will be cleared. Server data is untouched.",
-      confirmLabel: "Wipe",
-      destructive: true,
-    });
+    const confirmed = await confirm(
+      cloudFeatures
+        ? {
+            title: "Wipe local data?",
+            message:
+              "Preferences, retry queue, snapshot, and reminder schedule on this device will be cleared. Server data is untouched.",
+            confirmLabel: "Wipe",
+            destructive: true,
+          }
+        : {
+            title: "Delete everything on this device?",
+            message:
+              "Every Task, Goal, preference, and reminder on this phone will be deleted. There is no other copy, so this cannot be undone.",
+            confirmLabel: "Delete",
+            destructive: true,
+          },
+    );
     if (!confirmed) return;
     setIsWiping(true);
     try {
@@ -2796,7 +2883,7 @@ export function SettingsSheet({
     } finally {
       setIsWiping(false);
     }
-  }, [confirm, onWipeLocalData, showToast]);
+  }, [cloudFeatures, confirm, onWipeLocalData, showToast]);
 
   const handleSignOut = useCallback(async () => {
     const confirmed = await confirm({
@@ -2972,13 +3059,25 @@ export function SettingsSheet({
       ? `${accountEmail.slice(0, 4)}...${accountEmail.slice(accountEmailAtIndex)}`
       : accountEmail;
 
+  const lockedCategories = useMemo<ReadonlySet<SettingsCategoryKey>>(
+    () => new Set(cloudFeatures ? [] : ["cli", "sync"]),
+    [cloudFeatures],
+  );
+  const categorySummaries = useMemo<Partial<Record<SettingsCategoryKey, string>>>(
+    () => (cloudFeatures ? {} : { account: "Where your data lives" }),
+    [cloudFeatures],
+  );
+  const lockedStatus: SettingsHomeStatus = { label: "Sync to unlock", tone: "neutral" };
   const settingsHomeStatuses: Record<SettingsCategoryKey, SettingsHomeStatus> = {
     kairo: kairoHomeStatus,
-    cli:
-      automationCredentials.length > 0
+    cli: !cloudFeatures
+      ? lockedStatus
+      : automationCredentials.length > 0
         ? { label: `${automationCredentials.length} active`, tone: "neutral" }
         : { label: "Not issued", tone: "neutral" },
-    sync: googleAccounts.some((account) => account.status === "needs_reconnect")
+    sync: !cloudFeatures
+      ? lockedStatus
+      : googleAccounts.some((account) => account.status === "needs_reconnect")
       ? { label: "Attention", tone: "warning" }
       : googleAccounts.length > 0
         ? { label: `${googleAccounts.length} linked`, tone: "neutral" }
@@ -3008,7 +3107,7 @@ export function SettingsSheet({
             }
           : { label: "All clear", tone: "success" },
     account: {
-      label: accountEmailLabel ?? "Signed in",
+      label: cloudFeatures ? (accountEmailLabel ?? "Signed in") : "This device",
       tone: "neutral",
     },
     about: {
@@ -3087,6 +3186,8 @@ export function SettingsSheet({
                 <SettingsCategoryList
                   onOpenCategory={handleOpenCategory}
                   statuses={settingsHomeStatuses}
+                  summaries={categorySummaries}
+                  locked={lockedCategories}
                 />
               ) : (
               renderDetailScreen(navigation, {
@@ -3133,6 +3234,7 @@ export function SettingsSheet({
                 onSignOut: () => void handleSignOut(),
                 isWiping,
                 onWipeLocalData: () => void handleWipeLocalData(),
+                cloudFeatures,
                 mobileRelease,
                 onOpenWhatsNew: handleOpenWhatsNew,
                 onOpenSyncPage: handleOpenSyncPage,
@@ -3267,6 +3369,43 @@ const styles = createThemedStyles({
     alignItems: "center",
     gap: spacing.sm,
     flexShrink: 0,
+  },
+  categoryCardLocked: {
+    opacity: 0.55,
+  },
+  lockedCard: {
+    overflow: "hidden",
+  },
+  lockedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.md,
+    minHeight: 44,
+  },
+  lockedBar: {
+    width: 72,
+    height: 10,
+    borderRadius: radii.sm,
+    backgroundColor: colors.borderSubtle,
+  },
+  lockedOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xs,
+    paddingHorizontal: spacing.xl,
+  },
+  lockedTitle: {
+    ...typography.bodyMd,
+    color: colors.textPrimary,
+    fontFamily: "Geist_600SemiBold",
+  },
+  lockedBody: {
+    ...typography.bodyMd,
+    color: colors.textSecondary,
+    lineHeight: 18,
+    textAlign: "center",
   },
   categoryStatus: {
     ...typography.bodyMd,

@@ -1,6 +1,5 @@
 /** @vitest-environment happy-dom */
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { makeFunctionReference } from "convex/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("expo-sqlite", () => ({ openDatabaseAsync: vi.fn() }));
@@ -11,7 +10,6 @@ import { encodeArgs, LocalQueryCache } from "../store/local/localQueryCache";
 import { CloudOnlyError } from "../store/local/localRuntime";
 import { openLocalStore, type OpenedLocalStore } from "../store/local/openLocalStore";
 import type { LocalPersistence } from "../store/local/sqlitePersistence";
-import type { PravahStore, StoreClient } from "../store";
 
 /** A fake SQLite file: survives reopening, records every commit. */
 function memoryDisk(deviceId = "device1") {
@@ -44,8 +42,8 @@ function memoryDisk(deviceId = "device1") {
 }
 
 const opened: OpenedLocalStore[] = [];
-async function open(disk: ReturnType<typeof memoryDisk>, cloudFallback?: PravahStore) {
-  const result = await openLocalStore({ openPersistence: disk.open, cloudFallback });
+async function open(disk: ReturnType<typeof memoryDisk>) {
+  const result = await openLocalStore({ openPersistence: disk.open });
   opened.push(result);
   return result;
 }
@@ -207,46 +205,5 @@ describe("LocalQueryCache", () => {
     const state = cache.snapshot("tasks:listTasks", argsJson);
     expect(state && "value" in state ? state.value : null).toHaveLength(1);
     cache.dispose();
-  });
-});
-
-describe("withCloudFallback", () => {
-  const cloudOnlyQuery = makeFunctionReference<"query">("users:getAccessState");
-  const cloudOnlyMutation = makeFunctionReference<"mutation">("users:requestCloudAccess");
-
-  function fakeCloud() {
-    const client = {
-      query: vi.fn(async () => "cloud-query"),
-      mutation: vi.fn(async () => "cloud-mutation"),
-      action: vi.fn(async () => "cloud-action"),
-    };
-    const store = {
-      kind: "convex",
-      useQuery: vi.fn(() => "cloud-value"),
-      useMutation: vi.fn(() => "cloud-mutation-fn"),
-      useAction: vi.fn(() => "cloud-action-fn"),
-      usePaginatedQuery: vi.fn(() => "cloud-pages"),
-      useClient: () => client as unknown as StoreClient,
-    } as unknown as PravahStore;
-    return { store, client };
-  }
-
-  it("answers device functions locally and sends the rest to the cloud", async () => {
-    const cloud = fakeCloud();
-    const { store } = await open(memoryDisk(), cloud.store);
-    const { result } = renderHook(() => ({
-      local: store.useQuery(api.tasks.listTasks, {}),
-      remote: store.useQuery(cloudOnlyQuery, {}),
-      remoteMutation: store.useMutation(cloudOnlyMutation),
-      client: store.useClient(),
-    }));
-    await waitFor(() => expect(result.current.local).toEqual([]));
-    expect(result.current.remote).toBe("cloud-value");
-    expect(result.current.remoteMutation).toBe("cloud-mutation-fn");
-
-    await expect(result.current.client.query(cloudOnlyQuery, {})).resolves.toBe("cloud-query");
-    expect(cloud.client.query).toHaveBeenCalledTimes(1);
-    await expect(result.current.client.query(api.tasks.listTasks, {})).resolves.toEqual([]);
-    expect(cloud.client.query).toHaveBeenCalledTimes(1);
   });
 });

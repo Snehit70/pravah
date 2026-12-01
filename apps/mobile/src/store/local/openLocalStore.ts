@@ -5,11 +5,13 @@ import type { PravahStore } from "../types";
 import { indexCatalogFromSchema, LocalDatabase } from "./localDatabase";
 import { localModules } from "./localModules";
 import { LocalRuntime } from "./localRuntime";
-import { createLocalStore, withCloudFallback } from "./localStore";
+import { createLocalStore } from "./localStore";
 import { openSqlitePersistence, type LocalPersistence } from "./sqlitePersistence";
 
 export type OpenedLocalStore = {
   store: PravahStore;
+  /** `local|<deviceId>`: the owner of every document in this workspace. */
+  ownerId: string;
   runtime: LocalRuntime;
   close(): Promise<void>;
 };
@@ -19,18 +21,17 @@ export function localTokenIdentifier(deviceId: string) {
   return `local|${deviceId}`;
 }
 
-/**
- * Opens the device's workspace: loads every stored document into memory,
- * wires each commit to SQLite, and runs the server's cancelled-task purge
- * (a cron in the cloud) once per open.
- */
 export type OpenLocalStoreOptions = {
   /** Tests pass in-memory persistence. */
   openPersistence?: () => Promise<LocalPersistence>;
-  /** Dev flag only: answers what the device cannot run. */
-  cloudFallback?: PravahStore;
 };
 
+/**
+ * Opens the device's workspace: loads every stored document into memory,
+ * wires each commit to SQLite, and runs the server's cancelled-task purge
+ * (a cron in the cloud) once per open. App code opens it through
+ * `openLocalWorkspace`, which keeps one per JS runtime.
+ */
 export async function openLocalStore(options: OpenLocalStoreOptions = {}): Promise<OpenedLocalStore> {
   const persistence = await (options.openPersistence ?? openSqlitePersistence)();
   const db = new LocalDatabase(indexCatalogFromSchema(schema), persistence.initialDocs);
@@ -52,7 +53,8 @@ export async function openLocalStore(options: OpenLocalStoreOptions = {}): Promi
 
   const local = createLocalStore(runtime);
   return {
-    store: options.cloudFallback ? withCloudFallback(local, runtime, options.cloudFallback) : local,
+    store: local,
+    ownerId: tokenIdentifier,
     runtime,
     async close() {
       local.dispose();

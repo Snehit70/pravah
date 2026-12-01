@@ -107,6 +107,16 @@ As built (slice 5, `sqlitePersistence.ts`):
 - **Reinstall guard:** the local button's confirmation says "Already have a Pravah account? Sign in instead", so a cloud user who lost their session doesn't land in an empty local workspace thinking their data is gone.
 - Local mode never mounts session-gated cloud effects. The snapshot clear at `App.tsx:796` does not run in local mode or on a mode switch.
 
+As built (slice 6):
+- The key is `pravah_workspace_mode_v1` (`workspaceMode.ts`). Nothing stored means cloud, so installs from before local mode stay where they are; a cloud session records `cloud` on first launch.
+- `WorkspaceModeGate` (`App.tsx`) mounts the cloud tree under `ConvexClientProvider`, or opens the local workspace and mounts the tree with **no** Convex provider: no socket, no auth session fetch. Changing mode remounts the whole tree.
+- `localWorkspace.ts` keeps one open workspace per JS runtime, shared by the app and the widget's headless task, so two runtimes never hold competing copies of one SQLite file. The dev-only `withCloudFallback` from slice 5 is gone.
+- The session comes from a context (`sessionSource.tsx`) that only the cloud tree provides; local mode gets a `local` session owned by `local|<deviceId>`.
+- Cloud-only queries are skipped in local mode: images and the image budget, Google accounts, automation credentials, release control (`useMobileRelease`). Local mode gets no release notes or minimum-runtime gate; OTA checks still run.
+- Settings: CLI and Sync are dimmed in the list and blurred behind "Sync to unlock"; Account shows "On this device". Danger Zone deletes the database file and returns to the sign-in screen.
+- The widget completes tasks through the local runtime when the mode is `local`.
+- "Use without an account" shows only in dev builds or with `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1` until slice 10.
+
 ### 5. Request → approve → upload
 - Settings → Account → "Request sync" → Google sign-in (better-auth) → `users.requestCloudAccess`. **Pending users do not run `users.store`/`claimLegacyData` or any cloud data subscription.**
 - The pending state shows in Account. The app stays fully local. `getAccessState` is polled **only when the app comes to the foreground**, with backoff.
@@ -173,7 +183,7 @@ As built (slice 5, `sqlitePersistence.ts`):
 3. **Convex-only seam.** `PravahStore` extracted from `App.tsx` and the hooks, with no behavior change. Existing tests and Maestro pass unchanged.
 4. **Local runtime.** `LocalDatabase` and `LocalRuntime` run the `tasks`, `goals`, `goalProgress` and `overdueReflow` functions on the device, with parity tests against `convex-test` (§2). Not wired into the app yet.
 5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations. The flag is `EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1` in a dev build: tasks and goals come from the device, and every function the device cannot run still goes to Convex (`withCloudFallback`). Release builds ignore it. Real local mode (slice 6) has no fallback.
-6. **Local boot and de-gating.** `pravah_mode`, the login button with the reinstall guard, reminders, the widget headless path, the snapshot guard, Kairo, export, Danger Zone, locked-feature blur.
+6. **Local boot and de-gating.** The stored mode, the login button with the reinstall guard, the mode gate with no Convex provider in local mode, the widget headless path, the snapshot guard, export, Danger Zone, locked-feature blur. Behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1`.
 7. **Local images.**
 8. **Local Gmail/Calendar (on-device).**
 9. **Request → approve → upload.** Raw-import mutation, ID map and remap, resumable batches, image upload, Google re-link.
