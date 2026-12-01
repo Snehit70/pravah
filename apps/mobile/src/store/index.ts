@@ -58,3 +58,7 @@ export function useStorePaginatedQuery<Query extends PaginatedQueryReference>(
 export function useStoreClient(): StoreClient {
   return activeStore.useClient();
 }
+
+export function useStoreAuth(): { isAuthenticated: boolean; isLoading: boolean } {
+  return activeStore.useAuth();
+}

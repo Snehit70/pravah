@@ -1,8 +1,10 @@
 import { internal } from "../../../../../convex/_generated/api";
+import { setGoogleAccessTokenSource } from "../../../../../convex/googleAccounts";
 import schema from "../../../../../convex/schema";
 import { describeErrorForDiagnostics, mobileLogger } from "../../lib/logger";
 import type { PravahStore } from "../types";
 import { indexCatalogFromSchema, LocalDatabase } from "./localDatabase";
+import { localGoogleOverrides, type LocalGoogleDevice } from "./localGoogleOverrides";
 import { localImageOverrides } from "./localImageOverrides";
 import { localModules } from "./localModules";
 import { LocalRuntime } from "./localRuntime";
@@ -25,6 +27,14 @@ export function localTokenIdentifier(deviceId: string) {
 export type OpenLocalStoreOptions = {
   /** Tests pass in-memory persistence. */
   openPersistence?: () => Promise<LocalPersistence>;
+  /** The phone's Google sign-in. Tests pass a fake. */
+  google?: LocalGoogleDevice;
+};
+
+/** Before any account is linked, and in tests that never touch Google. */
+const NO_GOOGLE: LocalGoogleDevice = {
+  accessToken: () => Promise.reject(new Error("Google is not available on this device")),
+  forget: async () => undefined,
 };
 
 /**
@@ -37,10 +47,14 @@ export async function openLocalStore(options: OpenLocalStoreOptions = {}): Promi
   const persistence = await (options.openPersistence ?? openSqlitePersistence)();
   const db = new LocalDatabase(indexCatalogFromSchema(schema), persistence.initialDocs);
   const tokenIdentifier = localTokenIdentifier(persistence.deviceId);
+  const google = options.google ?? NO_GOOGLE;
+  // The Gmail and Calendar functions ask this for tokens instead of a stored
+  // refresh token. One workspace is open per runtime, so one source.
+  setGoogleAccessTokenSource((account) => google.accessToken(account));
   const runtime = new LocalRuntime({
     db,
     modules: localModules,
-    overrides: localImageOverrides,
+    overrides: { ...localImageOverrides, ...localGoogleOverrides(google) },
     identity: { tokenIdentifier, subject: persistence.deviceId, issuer: "local" },
     persist: (changes) => persistence.write(changes),
     onScheduledError: (name, error) => mobileLogger.warn("local.scheduled_failed", { name, ...describeErrorForDiagnostics(error) }),
@@ -61,6 +75,7 @@ export async function openLocalStore(options: OpenLocalStoreOptions = {}): Promi
     async close() {
       local.dispose();
       await runtime.idle();
+      setGoogleAccessTokenSource(null);
       await persistence.close();
     },
   };

@@ -2312,11 +2312,6 @@ const LOCKED_FEATURES = {
     body: "The pravah CLI and outside agents reach your Tasks through the cloud. They unlock once this workspace syncs.",
     rows: ["CLI tokens", "Agent access", "Task writes"],
   },
-  sync: {
-    title: "Google sync",
-    body: "Linking Google accounts, Gmail review, and Calendar import need a synced workspace in this version.",
-    rows: ["Google accounts", "Calendar import", "Gmail review"],
-  },
 } as const;
 
 /** A cloud feature shown, dimmed and blurred, to a workspace that is not synced. */
@@ -2483,7 +2478,6 @@ function renderDetailScreen(
         />
       );
     case "sync":
-      if (!props.cloudFeatures) return <LockedSection feature="sync" />;
       return (
         <SyncSection
           showToast={props.showToast}
@@ -2637,7 +2631,8 @@ export function SettingsSheet({
   const cloudFeatures = useCloudFeatures();
   // Cloud-only reads never run for a workspace that lives on the device.
   const canReadCloud = isAuthenticated && cloudFeatures;
-  const googleAccounts = useStoreQuery(api.googleAccounts.list, canReadCloud ? {} : "skip")?.accounts ?? [];
+  // Google accounts work in both: a local workspace links one on the phone.
+  const googleAccounts = useStoreQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip")?.accounts ?? [];
   // Both automation queries require auth on the server; the sheet stays
   // mounted through the optimistic shell and sign-out, so they must skip
   // until the session is live or requireIdentity red-screens the app.
@@ -3060,7 +3055,7 @@ export function SettingsSheet({
       : accountEmail;
 
   const lockedCategories = useMemo<ReadonlySet<SettingsCategoryKey>>(
-    () => new Set(cloudFeatures ? [] : ["cli", "sync"]),
+    () => new Set(cloudFeatures ? [] : ["cli"]),
     [cloudFeatures],
   );
   const categorySummaries = useMemo<Partial<Record<SettingsCategoryKey, string>>>(
@@ -3075,9 +3070,7 @@ export function SettingsSheet({
       : automationCredentials.length > 0
         ? { label: `${automationCredentials.length} active`, tone: "neutral" }
         : { label: "Not issued", tone: "neutral" },
-    sync: !cloudFeatures
-      ? lockedStatus
-      : googleAccounts.some((account) => account.status === "needs_reconnect")
+    sync: googleAccounts.some((account) => account.status === "needs_reconnect")
       ? { label: "Attention", tone: "warning" }
       : googleAccounts.length > 0
         ? { label: `${googleAccounts.length} linked`, tone: "neutral" }

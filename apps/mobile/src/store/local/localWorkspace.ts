@@ -16,7 +16,9 @@ let opening: Promise<OpenedLocalStore> | null = null;
 export function openLocalWorkspace(): Promise<OpenedLocalStore> {
   if (!opening) {
     // Loaded on demand so cloud installs never evaluate the local runtime.
-    const next = import("./openLocalStore").then(({ openLocalStore }) => openLocalStore());
+    const next = Promise.all([import("./openLocalStore"), import("./deviceGoogle")]).then(
+      ([{ openLocalStore }, { deviceGoogle }]) => openLocalStore({ google: deviceGoogle }),
+    );
     opening = next;
     next.then(
       () => mobileLogger.info("local_workspace_open"),

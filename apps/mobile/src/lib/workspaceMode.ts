@@ -90,7 +90,7 @@ export function useActiveWorkspace(): ActiveWorkspace {
   return useContext(ActiveWorkspaceContext);
 }
 
-/** True when cloud-only features (Google accounts, images, automation) can run. */
+/** True when cloud-only features (the agent, automation, more Google accounts) can run. */
 export function useCloudFeatures(): boolean {
   return useActiveWorkspace().mode === "cloud";
 }
