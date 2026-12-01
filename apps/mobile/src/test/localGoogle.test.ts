@@ -31,9 +31,11 @@ function memoryDisk(): () => Promise<LocalPersistence> {
   });
 }
 
+type FakePhone = { signedInSub: string; forgotten: number; device: LocalGoogleDevice };
+
 /** Stands in for the phone's Google sign-in: signed in to `signedInSub`. */
-function fakePhone(signedInSub = "sub-a") {
-  const phone = {
+function fakePhone(signedInSub = "sub-a"): FakePhone {
+  const phone: FakePhone = {
     signedInSub,
     forgotten: 0,
     device: {
@@ -44,7 +46,7 @@ function fakePhone(signedInSub = "sub-a") {
       async forget() {
         phone.forgotten += 1;
       },
-    } satisfies LocalGoogleDevice,
+    },
   };
   return phone;
 }
@@ -69,7 +71,7 @@ afterEach(async () => {
   for (const result of opened.splice(0)) await result.close();
 });
 
-async function openWith(phone: ReturnType<typeof fakePhone>) {
+async function openWith(phone: FakePhone) {
   const result = await openLocalStore({ openPersistence: memoryDisk(), google: phone.device });
   opened.push(result);
   return result.runtime;

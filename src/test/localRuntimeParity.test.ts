@@ -438,8 +438,10 @@ describe("local runtime guarantees", () => {
 
   it("rejects functions it cannot run on the device as cloud-only", async () => {
     const runtime = localRuntime();
-    await expect(runtime.query(api.googleAccounts.list, {})).rejects.toBeInstanceOf(CloudOnlyError);
-    await expect(runtime.action(api.gmailScan.scan, {} as never)).rejects.toBeInstanceOf(CloudOnlyError);
+    await expect(runtime.query(api.users.getAccessState, {})).rejects.toBeInstanceOf(CloudOnlyError);
+    await expect(runtime.action(api.syncActions.listGoogleCalendarsAction, {} as never)).rejects.toBeInstanceOf(
+      CloudOnlyError,
+    );
     expect(runtime.supports(api.tasks.addTask)).toBe(true);
     expect(runtime.supports(api.users.store)).toBe(false);
   });
