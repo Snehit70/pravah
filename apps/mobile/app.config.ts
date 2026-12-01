@@ -54,6 +54,15 @@ const config: ExpoConfig = {
     ],
     "expo-font",
     "expo-secure-store",
+    // Local mode database. Options are settled here on purpose: changing them
+    // later changes the native fingerprint and forces another APK.
+    [
+      "expo-sqlite",
+      {
+        enableFTS: true,
+        useSQLCipher: false,
+      },
+    ],
     [
       "expo-audio",
       {
