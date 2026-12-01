@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useMutation } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
-import { authClient, hasCachedAuthSessionHint } from "../lib/auth-client";
+import { hasCachedAuthSessionHint } from "../lib/auth-client";
 import { classifyError, mobileLogger } from "../lib/logger";
+import { useSessionSource } from "../lib/sessionSource";
+import { useActiveWorkspace } from "../lib/workspaceMode";
+import { useStoreMutation } from "../store";
 import type { MobileTask } from "../components/TaskCard";
 import type { TabKey } from "../components/BottomTabBar";
 
@@ -21,6 +23,15 @@ export type ToastState = {
   durationMs?: number;
 };
 
+/**
+ * Who the workspace belongs to. A cloud session is a Google sign-in; a local
+ * session is the device itself, with no account and no email.
+ */
+export type WorkspaceSession = {
+  kind: "cloud" | "local";
+  user: { id: string; email: string | null };
+};
+
 export function useWorkspaceState() {
   const [activeTab, setActiveTab] = useState<TabKey>("inbox");
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -35,13 +46,25 @@ export function useWorkspaceState() {
   const [bootstrapErrorInternal, setBootstrapErrorInternal] = useState<string | null>(null);
   const [bootstrapRetryNonce, setBootstrapRetryNonce] = useState(0);
 
-  const sessionResult = authClient.useSession();
-  const session = sessionResult.data;
+  const workspace = useActiveWorkspace();
+  const localOwnerId = workspace.mode === "local" ? workspace.ownerId : null;
+  const sessionResult = useSessionSource();
+  const cloudUser = sessionResult.data?.user ?? null;
+  const cloudUserId = cloudUser?.id ?? null;
+  const cloudUserEmail = cloudUser?.email ?? null;
+  // Keyed on ids, not the session object: better-auth re-emits a new object
+  // when the cached session is confirmed server-side.
+  const session = useMemo<WorkspaceSession | null>(() => {
+    if (localOwnerId) return { kind: "local", user: { id: localOwnerId, email: null } };
+    if (cloudUserId) return { kind: "cloud", user: { id: cloudUserId, email: cloudUserEmail } };
+    return null;
+  }, [cloudUserEmail, cloudUserId, localOwnerId]);
   const sessionLoading = sessionResult.isPending;
-  const hasCachedSessionHint = hasCachedAuthSessionHint();
+  // The cached cloud workspace snapshot never stands in for local data.
+  const hasCachedSessionHint = localOwnerId ? false : hasCachedAuthSessionHint();
 
-  const storeUserMutation = useMutation(api.users.store);
-  const claimLegacyDataMutation = useMutation(api.users.claimLegacyData);
+  const storeUserMutation = useStoreMutation(api.users.store);
+  const claimLegacyDataMutation = useStoreMutation(api.users.claimLegacyData);
 
   const showToast = useCallback((next: ToastState) => setToast(next), []);
   const dismissToast = useCallback(() => setToast(null), []);
@@ -64,7 +87,8 @@ export function useWorkspaceState() {
   // Keyed on the user id, not the session object: better-auth re-emits a new
   // session identity when the cached hint is confirmed server-side, and an
   // object dependency made this effect run the whole bootstrap twice per launch.
-  const sessionUserId = session?.user?.id ?? null;
+  // A local workspace has no users row to create or legacy data to claim.
+  const sessionUserId = cloudUserId;
 
   useEffect(() => {
     if (!sessionUserId) return;
@@ -141,16 +165,16 @@ export function useWorkspaceState() {
     };
   }, [sessionUserId, storeUserMutation, claimLegacyDataMutation, showToast, bootstrapRetryNonce]);
 
-  const isDataBootstrapReady = session ? bootstrapReadyInternal : false;
-  const bootstrapError = session ? bootstrapErrorInternal : null;
+  const isDataBootstrapReady = localOwnerId ? true : session ? bootstrapReadyInternal : false;
+  const bootstrapError = cloudUserId ? bootstrapErrorInternal : null;
   const effectiveOptimisticTasks = pendingMutations === 0 ? null : optimisticTasks;
 
   const retryBootstrap = useCallback(() => {
-    if (!session) return;
+    if (!cloudUserId) return;
     setBootstrapReadyInternal(false);
     setBootstrapErrorInternal(null);
     setBootstrapRetryNonce((n) => n + 1);
-  }, [session]);
+  }, [cloudUserId]);
 
   return {
     session,

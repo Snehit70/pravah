@@ -3,7 +3,7 @@ import type { ReactAction, ReactMutation, UsePaginatedQueryReturnType } from "co
 import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import type { PravahStore, StoreClient } from "../types";
 import { encodeArgs, LocalQueryCache, type QueryState } from "./localQueryCache";
-import type { FunctionKind, LocalRuntime } from "./localRuntime";
+import type { LocalRuntime } from "./localRuntime";
 
 /**
  * The store that answers the app's Convex references from the device.
@@ -131,49 +131,6 @@ export function createLocalStore(runtime: LocalRuntime): PravahStore & { dispose
 
     dispose() {
       cache.dispose();
-    },
-  };
-}
-
-/**
- * Local data for what the device can run, `cloud` for the rest. Only the
- * LocalStore dev flag uses this; real local mode never reaches Convex.
- *
- * A call site always names the same function, so it always picks the same
- * store and hook order stays fixed, as with `getActiveStore()`.
- */
-export function withCloudFallback(local: PravahStore, runtime: LocalRuntime, cloud: PravahStore): PravahStore {
-  const pick = (ref: FunctionReference<FunctionKind, "public" | "internal">) =>
-    runtime.supports(ref) ? local : cloud;
-  return {
-    kind: "local",
-    useQuery(query, ...args) {
-      return pick(query).useQuery(query, ...args);
-    },
-    useMutation(mutation) {
-      return pick(mutation).useMutation(mutation);
-    },
-    useAction(action) {
-      return pick(action).useAction(action);
-    },
-    usePaginatedQuery(query, args, options) {
-      return pick(query).usePaginatedQuery(query, args, options);
-    },
-    useClient() {
-      const localClient = local.useClient();
-      const cloudClient = cloud.useClient();
-      return useMemo(() => {
-        const route = (ref: FunctionReference<FunctionKind, "public" | "internal">) =>
-          runtime.supports(ref) ? localClient : cloudClient;
-        type Ref<Kind extends FunctionKind> = FunctionReference<Kind>;
-        type Args = Record<string, unknown> | undefined;
-        const routed = {
-          query: (ref: Ref<"query">, args: Args) => route(ref).query(ref, args ?? {}),
-          mutation: (ref: Ref<"mutation">, args: Args) => route(ref).mutation(ref, args ?? {}),
-          action: (ref: Ref<"action">, args: Args) => route(ref).action(ref, args ?? {}),
-        };
-        return routed as unknown as StoreClient;
-      }, [localClient, cloudClient]);
     },
   };
 }

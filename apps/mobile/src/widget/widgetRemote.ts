@@ -1,6 +1,7 @@
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../../../../convex/_generated/api";
 import { authClient, authStorageReady, hasCachedAuthSessionHint } from "../lib/auth-client";
+import { loadWorkspaceMode } from "../lib/workspaceMode";
 import { completionOutcome, type CompletionOutcome } from "./widgetModel";
 
 /** A whole completeTaskRemotely call never runs longer than this. */
@@ -9,8 +10,22 @@ export const WIDGET_REQUEST_TIMEOUT_MS = 8_000;
 const TOKEN_REUSE_MARGIN_MS = 60_000;
 
 export async function hasWidgetSession(): Promise<boolean> {
+  // A local workspace needs no sign-in.
+  if ((await loadWorkspaceMode()) === "local") return true;
   await authStorageReady;
   return hasCachedAuthSessionHint();
+}
+
+/** Completes the task in the on-device workspace. Never throws. */
+async function completeTaskLocally(taskId: string): Promise<CompletionOutcome> {
+  try {
+    // Loaded on demand so cloud installs never evaluate the local runtime.
+    const { openLocalWorkspace } = await import("../store/local/localWorkspace");
+    const { runtime } = await openLocalWorkspace();
+    return completionOutcome(await runtime.mutation(api.tasks.completeTaskFromWidget, { taskId }));
+  } catch {
+    return "retry";
+  }
 }
 
 // Kept in memory only (never written to storage). The headless JS runtime is
@@ -58,6 +73,7 @@ async function convexToken(signal: AbortSignal): Promise<TokenResult> {
  * one HTTP mutation call, all within WIDGET_REQUEST_TIMEOUT_MS. Never throws.
  */
 export async function completeTaskRemotely(taskId: string): Promise<CompletionOutcome> {
+  if ((await loadWorkspaceMode()) === "local") return completeTaskLocally(taskId);
   const convexUrl = process.env.EXPO_PUBLIC_CONVEX_URL;
   if (!convexUrl) return "retry";
   const controller = new AbortController();

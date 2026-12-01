@@ -19,15 +19,27 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import Animated, { Easing, FadeIn, withTiming } from "react-native-reanimated";
 import {
-  getActiveStore,
   selectStore,
+  type PravahStore,
   useStoreAction,
   useStoreClient,
   useStoreMutation,
   useStorePaginatedQuery,
   useStoreQuery,
 } from "./src/store";
-import type { OpenedLocalStore } from "./src/store/local/openLocalStore";
+import { convexStore } from "./src/store/convexStore";
+import { CloudSessionSource } from "./src/lib/sessionSource";
+import { deleteLocalWorkspace, openLocalWorkspace } from "./src/store/local/localWorkspace";
+import {
+  ActiveWorkspaceContext,
+  loadWorkspaceMode,
+  resetWorkspaceMode,
+  setWorkspaceMode,
+  useCloudFeatures,
+  useWorkspaceMode,
+  type WorkspaceMode,
+} from "./src/lib/workspaceMode";
+import { useConfirm } from "./src/hooks/useConfirm";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { authStorageReady } from "./src/lib/auth-client";
@@ -42,7 +54,7 @@ import { GeistMono_500Medium } from "@expo-google-fonts/geist-mono";
 import { ConvexClientProvider } from "./src/lib/convex";
 import { isIsoDate, toIsoDate } from "./src/lib/dates";
 import { imageTransferTrace } from "./src/lib/taskImageUploadDiagnostics";
-import { classifyError, createActionId, describeErrorForDiagnostics, mobileLogger } from "./src/lib/logger";
+import { classifyError, createActionId, mobileLogger } from "./src/lib/logger";
 import {
   getDiagnosticsSnapshot,
   initializeDiagnostics,
@@ -190,9 +202,17 @@ function tabEnter() {
 
 // ── Main App ───────────────────────────────────────────────────────────
 
+// Until local mode ships to everyone (it must reach parity first), only dev
+// builds and builds with EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1 offer it.
+const LOCAL_MODE_ENTRY = __DEV__ || process.env.EXPO_PUBLIC_PRAVAH_LOCAL_MODE === "1";
+
 function MobileApp() {
   const { markInteractive } = useObserve();
   const convex = useStoreClient();
+  const confirm = useConfirm();
+  // False in local mode: images, Google, and agent features need the cloud.
+  const cloudFeatures = useCloudFeatures();
+  const storedWorkspaceMode = useWorkspaceMode();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const tabEnterAnimation = reducedMotion ? undefined : tabEnter;
@@ -289,6 +309,27 @@ function MobileApp() {
     handleSignOut: googleSignOut,
   } = useGoogleAuth({ googleWebClientId, googleIosClientId, showToast });
 
+  const handleUseWithoutAccount = useCallback(async () => {
+    const accepted = await confirm({
+      title: "Use Pravah without an account?",
+      message:
+        "Tasks and Goals stay only on this phone. Already use Pravah? Continue with Google instead to keep your data.",
+      confirmLabel: "Use on this phone",
+    });
+    if (!accepted) return;
+    mobileLogger.info("workspace_mode_chosen", { mode: "local" });
+    await setWorkspaceMode("local");
+  }, [confirm]);
+
+  // Installs from before local mode stored no choice. A cloud session is the
+  // choice; record it so the sign-in screen is skipped on the next launch.
+  const sessionKind = session?.kind;
+  useEffect(() => {
+    if (storedWorkspaceMode === null && sessionKind === "cloud") {
+      void setWorkspaceMode("cloud");
+    }
+  }, [sessionKind, storedWorkspaceMode]);
+
   // ── Notifications ────────────────────────────────────────────────────
 
   const {
@@ -352,14 +393,15 @@ function MobileApp() {
     includeLaterTimeline,
     includeCompletedToday: activeTab === "timeline",
     includeImages:
-      activeTab === "inbox" ||
-      activeTab === "timeline" ||
-      activeTab === "goals" ||
-      activeTab === "insights",
+      cloudFeatures &&
+      (activeTab === "inbox" ||
+        activeTab === "timeline" ||
+        activeTab === "goals" ||
+        activeTab === "insights"),
   });
   const taskImageBudgetStatus = useStoreQuery(
     api.taskImageBudget.getOwnerBudgetStatus,
-    session && isAuthStorageReady ? {} : "skip"
+    session && cloudFeatures && isAuthStorageReady ? {} : "skip"
   );
 
   // Until later dates arrive, live data covers only the near window: the
@@ -373,7 +415,8 @@ function MobileApp() {
   const { snapshot: workspaceSnapshot, isHydrated: isWorkspaceSnapshotHydrated, clearSnapshot } =
     useWorkspaceSnapshot({
       canHydrate: hasCachedSessionHint,
-      shouldPersist: Boolean(session) && hasLiveWorkspaceData,
+      // Local data loads from the device in milliseconds; no snapshot needed.
+      shouldPersist: session?.kind === "cloud" && hasLiveWorkspaceData,
       inboxTasks,
       scheduledTasks,
       completedTasks,
@@ -615,7 +658,7 @@ function MobileApp() {
       cancelled = true;
     };
   }, [retainedImageIds, retainedImageKey, taskImageCoordinator]);
-  const sessionUserId = session?.user?.id;
+  const sessionUserId = cloudFeatures ? session?.user?.id : undefined;
   useEffect(() => {
     if (!sessionUserId) {
       taskImageCoordinator.setForeground(false);
@@ -691,6 +734,8 @@ function MobileApp() {
     await clearSnapshot();
     await clearHomeWidgets();
     await googleSignOut();
+    // Back to the sign-in screen, which offers both ways in again.
+    await setWorkspaceMode(null);
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
 
   const handleWipeLocalData = useCallback(async () => {
@@ -702,8 +747,13 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     await clearSnapshot();
     await clearHomeWidgets();
-    await googleSignOut();
-  }, [clearAllGoals, clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
+    // A local workspace has no account to sign out of.
+    if (session?.kind === "cloud") await googleSignOut();
+    // The wipe removed the stored mode, so this tree unmounts for the sign-in
+    // screen. A closed local store reads as loading until then.
+    resetWorkspaceMode();
+    await deleteLocalWorkspace();
+  }, [clearAllGoals, clearSnapshot, googleSignOut, session?.kind, setIsSettingsModalOpen]);
 
   const handleExportTasks = useCallback(async () => {
     if (!session || !hasLiveWorkspaceData || shouldUseWorkspaceSnapshot) {
@@ -718,13 +768,16 @@ function MobileApp() {
       const payload = await buildTaskMetadataExport({
         tasks: [...displayInboxTasks, ...displayScheduledTasks, ...displayCompletedTasks],
         loadImageCollection: (taskId) =>
-          convex.query(api.taskImages.getTaskImageCollection, { taskId }),
+          cloudFeatures
+            ? convex.query(api.taskImages.getTaskImageCollection, { taskId })
+            : Promise.resolve(null),
       });
       await Share.share({ message: JSON.stringify(payload, null, 2) });
     } catch {
       showToast({ kind: "error", message: "Could not share tasks export." });
     }
   }, [
+    cloudFeatures,
     convex,
     displayCompletedTasks,
     displayInboxTasks,
@@ -1382,6 +1435,7 @@ function MobileApp() {
         canGoogleSignIn={canGoogleSignIn}
         isSigningIn={isSigningIn || isSigningOut}
         onGoogleSignIn={() => void handleGoogleSignIn()}
+        onUseWithoutAccount={LOCAL_MODE_ENTRY ? () => void handleUseWithoutAccount() : undefined}
         onOpenDiagnostics={() => void handleShareDiagnostics()}
       />
     );
@@ -1500,7 +1554,7 @@ function MobileApp() {
         </View>
       </View> : null}
 
-      <TaskImageBudgetNotice status={taskImageBudgetStatus} />
+      {cloudFeatures ? <TaskImageBudgetNotice status={taskImageBudgetStatus} /> : null}
 
       {/* Toast — floats over the content just under the header, so showing it
           never pushes the list down. */}
@@ -1710,7 +1764,7 @@ function MobileApp() {
         onBulkAdd={handleBulkAddTasks}
         isValidDeadline={normalizeDeadlineInput}
         onSheetChange={setIsAddSheetOpen}
-        taskImageCoordinator={taskImageCoordinator}
+        taskImageCoordinator={cloudFeatures ? taskImageCoordinator : undefined}
       />
       <EditTaskSheet
         ref={editTaskSheetRef}
@@ -1724,7 +1778,7 @@ function MobileApp() {
         onDelete={deleteTaskWithImagePause}
         resolveTaskImage={resolveTaskImage}
         imageCollections={imageCollections}
-        taskImageCoordinator={taskImageCoordinator}
+        taskImageCoordinator={cloudFeatures ? taskImageCoordinator : undefined}
         onReorderTaskImages={({ taskId, orderedTaskImageIds, expectedRevision }) => {
           return reorderTaskImagesMutation({
             taskId,
@@ -1788,7 +1842,7 @@ function MobileApp() {
             return result;
           });
         }}
-        onSelectTaskImage={({ taskId, expectedRevision, kind, source }) => {
+        onSelectTaskImage={cloudFeatures ? ({ taskId, expectedRevision, kind, source }) => {
           return (async () => {
             let selectedUploadIds: string[] = [];
             try {
@@ -1852,7 +1906,7 @@ function MobileApp() {
               return undefined;
             }
           })();
-        }}
+        } : undefined}
         onRetryTaskImage={async ({ taskId, taskImageId, onState, failure, attempt }) => {
           const emitState = (state: {
             taskImageId?: string;
@@ -1930,7 +1984,7 @@ function MobileApp() {
       <SettingsSheet
         visible={isSettingsModalOpen}
         isAuthenticated={Boolean(session)}
-        accountEmail={session?.user.email}
+        accountEmail={session?.user.email ?? undefined}
         notificationPermissionState={notificationPermissionState}
         notificationsEnabled={notificationsEnabled}
         isNotificationsBusy={isNotificationsBusy}
@@ -2084,51 +2138,88 @@ function LaunchGate({ children }: { children: ReactNode }) {
   );
 }
 
-// Dev builds only: EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1 keeps tasks and goals in
-// the device's SQLite database while everything else still uses Convex.
-// Release builds ignore it.
-const LOCAL_STORE_DEV_FLAG = __DEV__ && process.env.EXPO_PUBLIC_PRAVAH_LOCAL_STORE === "1";
+type LocalOpenState = { ownerId: string; store: PravahStore } | { error: Error } | null;
 
-function LocalStoreDevGate({ children }: { children: ReactNode }) {
-  const [status, setStatus] = useState<"opening" | "ready" | Error>(
-    LOCAL_STORE_DEV_FLAG ? "opening" : "ready",
-  );
+/**
+ * Mounts the workspace for this install's mode: the cloud tree under the
+ * Convex provider, or the local tree on the device's SQLite store. Local
+ * mode mounts no Convex provider at all, so it never opens a socket or asks
+ * the auth server for a session. Changing mode remounts the whole tree.
+ */
+function WorkspaceModeGate() {
+  const stored = useWorkspaceMode();
+  const mode: WorkspaceMode | undefined = stored === undefined ? undefined : (stored ?? "cloud");
+  const [local, setLocal] = useState<LocalOpenState>(null);
+  const [openAttempt, setOpenAttempt] = useState(0);
+  // A new visit to local mode must not render the store a wipe just closed.
+  const [lastMode, setLastMode] = useState(mode);
+  if (lastMode !== mode) {
+    setLastMode(mode);
+    setLocal(null);
+  }
 
   useEffect(() => {
-    if (!LOCAL_STORE_DEV_FLAG) return;
-    let disposed = false;
-    let opened: OpenedLocalStore | null = null;
-    const cloud = getActiveStore();
-    // Loaded on demand so the normal startup never evaluates the local runtime.
-    import("./src/store/local/openLocalStore")
-      .then(({ openLocalStore }) => openLocalStore({ cloudFallback: cloud }))
-      .then((result) => {
-        if (disposed) {
-          void result.close();
-          return;
-        }
-        opened = result;
-        selectStore(result.store);
-        mobileLogger.info("local_store_ready");
-        setStatus("ready");
-      })
-      .catch((error: unknown) => {
-        mobileLogger.error("local_store_open_failed", describeErrorForDiagnostics(error));
-        if (!disposed) setStatus(error instanceof Error ? error : new Error(String(error)));
-      });
-    return () => {
-      disposed = true;
-      if (!opened) return;
-      selectStore(cloud);
-      void opened.close();
-    };
+    void loadWorkspaceMode();
   }, []);
 
-  if (status === "opening") return <BootScreen detail="Opening local data." />;
-  if (status instanceof Error) {
-    return <BootScreen title="Local data failed to open" detail={status.message} />;
+  useEffect(() => {
+    if (mode !== "local") return;
+    let cancelled = false;
+    openLocalWorkspace().then(
+      (opened) => {
+        if (!cancelled) setLocal({ ownerId: opened.ownerId, store: opened.store });
+      },
+      (error: unknown) => {
+        if (!cancelled) setLocal({ error: error instanceof Error ? error : new Error(String(error)) });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, openAttempt]);
+
+  if (mode === undefined) return <BootScreen />;
+
+  if (mode === "cloud") {
+    // Idempotent: the tree below always renders against the store chosen here.
+    selectStore(convexStore);
+    return (
+      <ConvexClientProvider>
+        <CloudSessionSource>
+          <RootErrorBoundary>
+            <ConfirmProvider>
+              <MobileApp />
+            </ConfirmProvider>
+          </RootErrorBoundary>
+        </CloudSessionSource>
+      </ConvexClientProvider>
+    );
   }
-  return <>{children}</>;
+
+  if (!local) return <BootScreen detail="Opening your workspace." />;
+  if ("error" in local) {
+    return (
+      <BootScreen
+        title="Could not open your workspace"
+        detail={local.error.message}
+        actionLabel="Retry"
+        onActionPress={() => {
+          setLocal(null);
+          setOpenAttempt((attempt) => attempt + 1);
+        }}
+      />
+    );
+  }
+  selectStore(local.store);
+  return (
+    <ActiveWorkspaceContext.Provider value={{ mode: "local", ownerId: local.ownerId }}>
+      <RootErrorBoundary>
+        <ConfirmProvider>
+          <MobileApp />
+        </ConfirmProvider>
+      </RootErrorBoundary>
+    </ActiveWorkspaceContext.Provider>
+  );
 }
 
 // ── Root ────────────────────────────────────────────────────────────────
@@ -2140,15 +2231,7 @@ export default function App() {
         <GestureHandlerRootView style={{ flex: 1 }}>
           <KeyboardProvider>
             <LaunchGate>
-              <ConvexClientProvider>
-                <RootErrorBoundary>
-                  <ConfirmProvider>
-                    <LocalStoreDevGate>
-                      <MobileApp />
-                    </LocalStoreDevGate>
-                  </ConfirmProvider>
-                </RootErrorBoundary>
-              </ConvexClientProvider>
+              <WorkspaceModeGate />
             </LaunchGate>
           </KeyboardProvider>
         </GestureHandlerRootView>

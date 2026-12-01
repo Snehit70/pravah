@@ -43,6 +43,8 @@ type MobileAuthScreenProps = {
   canGoogleSignIn: boolean;
   isSigningIn: boolean;
   onGoogleSignIn: () => void;
+  /** Starts a workspace on this device with no account. Hidden when absent. */
+  onUseWithoutAccount?: () => void;
   onOpenDiagnostics?: () => void;
 };
 
@@ -50,6 +52,7 @@ export function MobileAuthScreen({
   canGoogleSignIn,
   isSigningIn,
   onGoogleSignIn,
+  onUseWithoutAccount,
   onOpenDiagnostics,
 }: MobileAuthScreenProps) {
   const insets = useSafeAreaInsets();
@@ -163,6 +166,23 @@ export function MobileAuthScreen({
               {isSigningIn ? "Signing in..." : "Continue with Google"}
             </Text>
           </Pressable>
+          {onUseWithoutAccount ? (
+            <Pressable
+              onPress={onUseWithoutAccount}
+              disabled={isSigningIn}
+              accessibilityRole="button"
+              accessibilityLabel="Use without an account"
+              accessibilityHint="Keeps your Tasks on this phone only."
+              accessibilityState={{ disabled: isSigningIn }}
+              style={({ pressed }) => [
+                styles.localButton,
+                isSigningIn && styles.localButtonDisabled,
+                pressed && buttonStyles.pressed,
+              ]}
+            >
+              <Text style={styles.localButtonText}>Use without an account</Text>
+            </Pressable>
+          ) : null}
           {!canGoogleSignIn ? (
             <Text style={buttonStyles.hint}>Set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID in mobile env.</Text>
           ) : null}
@@ -218,6 +238,23 @@ const styles = StyleSheet.create({
   },
   actions: {
     gap: spacing.md,
+  },
+  // Secondary to Google: outlined in the screen's own ink, not the accent.
+  localButton: {
+    minHeight: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radii.md,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    borderColor: "rgba(32, 25, 20, 0.2)",
+  },
+  localButtonDisabled: {
+    opacity: 0.5,
+  },
+  localButtonText: {
+    color: ink,
+    ...typography.title,
   },
 });
 
