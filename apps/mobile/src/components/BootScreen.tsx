@@ -21,6 +21,10 @@ type BootScreenProps = {
   detail?: string;
   actionLabel?: string;
   onActionPress?: () => void;
+  secondaryActionLabel?: string;
+  onSecondaryActionPress?: () => void;
+  /** The line under everything. Null hides it. */
+  footnote?: string | null;
 };
 
 export function BootScreen({
@@ -28,6 +32,9 @@ export function BootScreen({
   detail,
   actionLabel,
   onActionPress,
+  secondaryActionLabel,
+  onSecondaryActionPress,
+  footnote = "Preparing your timeline, inbox, and Kairo.",
 }: BootScreenProps) {
   const glow = useSharedValue(0.9);
   const reducedMotion = useReducedMotion();
@@ -75,7 +82,18 @@ export function BootScreen({
             <Text style={styles.actionText}>{actionLabel}</Text>
           </Pressable>
         ) : null}
-        <Text style={styles.progress}>Preparing your timeline, inbox, and Kairo.</Text>
+        {secondaryActionLabel && onSecondaryActionPress ? (
+          <Pressable
+            onPress={onSecondaryActionPress}
+            accessibilityRole="button"
+            accessibilityLabel={secondaryActionLabel}
+            hitSlop={8}
+            style={({ pressed }) => [styles.secondaryAction, pressed && { opacity: 0.6 }]}
+          >
+            <Text style={styles.secondaryActionText}>{secondaryActionLabel}</Text>
+          </Pressable>
+        ) : null}
+        {footnote ? <Text style={styles.progress}>{footnote}</Text> : null}
       </Animated.View>
     </SafeAreaView>
   );
@@ -129,5 +147,12 @@ const styles = createThemedStyles({
     color: colors.accent,
     ...typography.bodyMd,
     fontWeight: "600",
+  },
+  secondaryAction: {
+    paddingVertical: spacing.xs,
+  },
+  secondaryActionText: {
+    color: colors.textMuted,
+    ...typography.bodyMd,
   },
 });

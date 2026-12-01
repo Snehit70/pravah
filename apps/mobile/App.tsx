@@ -41,6 +41,7 @@ import {
   useWorkspaceMode,
   type WorkspaceMode,
 } from "./src/lib/workspaceMode";
+import { isCloudAccessBlocked, isCloudAccessRequired } from "./src/lib/cloudAccess";
 import { useConfirm } from "./src/hooks/useConfirm";
 import {
   cancelSyncRequest,
@@ -220,10 +221,6 @@ function tabEnter() {
 }
 
 // ── Main App ───────────────────────────────────────────────────────────
-
-// Until local mode ships to everyone (it must reach parity first), only dev
-// builds and builds with EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1 offer it.
-const LOCAL_MODE_ENTRY = __DEV__ || process.env.EXPO_PUBLIC_PRAVAH_LOCAL_MODE === "1";
 
 function MobileApp() {
   const { markInteractive } = useObserve();
@@ -847,6 +844,53 @@ function MobileApp() {
     await setWorkspaceMode(null);
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
 
+  // Cloud access. Ungated on the server, so an account the server turns away
+  // can still read its state here. Unknown reads as allowed: a cloud user's
+  // startup never waits on it.
+  const accessState = useStoreQuery(
+    api.users.getAccessState,
+    session?.kind === "cloud" && cloudFeatures && isAuthStorageReady ? {} : "skip"
+  );
+  const cloudAccessBlocked = isCloudAccessBlocked(accessState);
+  const requestCloudAccessMutation = useStoreMutation(api.users.requestCloudAccess);
+  const [isAskingForAccess, setIsAskingForAccess] = useState(false);
+  const handleAskForAccess = useCallback(async () => {
+    setIsAskingForAccess(true);
+    try {
+      await requestCloudAccessMutation({});
+      mobileLogger.info("cloud_access_requested", { from: "cloud_gate" });
+    } catch (error) {
+      mobileLogger.warn("cloud_access_request_failed", { errorType: classifyError(error) });
+      showToast({ kind: "error", message: "That didn't go through. Try again." });
+    } finally {
+      setIsAskingForAccess(false);
+    }
+  }, [requestCloudAccessMutation, showToast]);
+  const handleUseOnPhoneInstead = useCallback(async () => {
+    const accepted = await confirm({
+      title: "Use Pravah on this phone?",
+      message:
+        "This signs you out. Tasks and Goals stay only on this phone. You can ask to sync later from Settings → Account.",
+      confirmLabel: "Use on this phone",
+    });
+    if (!accepted) return;
+    mobileLogger.info("workspace_mode_chosen", { mode: "local", from: "cloud_gate" });
+    await handleSignOut();
+    await setWorkspaceMode("local");
+  }, [confirm, handleSignOut]);
+  // Approval arrives live. A first sign-in whose bootstrap the server turned
+  // away runs it again.
+  const wasAccessBlockedRef = useRef(false);
+  useEffect(() => {
+    if (cloudAccessBlocked) {
+      wasAccessBlockedRef.current = true;
+      return;
+    }
+    if (!wasAccessBlockedRef.current) return;
+    wasAccessBlockedRef.current = false;
+    if (bootstrapError) retryBootstrap();
+  }, [bootstrapError, cloudAccessBlocked, retryBootstrap]);
+
   const handleWipeLocalData = useCallback(async () => {
     if (session?.kind !== "cloud") {
       // A local workspace has no account, except the one a sync request
@@ -931,8 +975,7 @@ function MobileApp() {
       await closeLocalWorkspace();
     } catch (error) {
       setSyncUpload(null);
-      const { ConvexError } = await import("convex/values");
-      const notApproved = error instanceof ConvexError && error.data === "cloud_access_required";
+      const notApproved = isCloudAccessRequired(error);
       mobileLogger.warn("local_sync_upload_failed", { errorType: classifyError(error), notApproved });
       showToast({
         kind: "error",
@@ -1614,13 +1657,38 @@ function MobileApp() {
     );
   }
 
+  if (session?.kind === "cloud" && cloudAccessBlocked) {
+    const requested = accessState?.state === "pending";
+    return (
+      <BootScreen
+        title={requested ? "Access pending" : "Cloud access needed"}
+        detail={
+          requested
+            ? "Your request is in. Pravah opens your workspace as soon as it is approved."
+            : "Pravah's cloud is invite-only for now. Ask for access, or keep your tasks on this phone without an account."
+        }
+        actionLabel={requested ? "Use on this phone instead" : isAskingForAccess ? "Asking…" : "Ask for access"}
+        onActionPress={
+          requested
+            ? () => void handleUseOnPhoneInstead()
+            : () => {
+                if (!isAskingForAccess) void handleAskForAccess();
+              }
+        }
+        secondaryActionLabel={requested ? "Sign out" : "Use on this phone instead"}
+        onSecondaryActionPress={requested ? () => void handleSignOut() : () => void handleUseOnPhoneInstead()}
+        footnote={null}
+      />
+    );
+  }
+
   if (!session && !shouldRenderOptimisticShell) {
     return (
       <MobileAuthScreen
         canGoogleSignIn={canGoogleSignIn}
         isSigningIn={isSigningIn || isSigningOut}
         onGoogleSignIn={() => void handleGoogleSignIn()}
-        onUseWithoutAccount={LOCAL_MODE_ENTRY ? () => void handleUseWithoutAccount() : undefined}
+        onUseWithoutAccount={() => void handleUseWithoutAccount()}
         onOpenDiagnostics={() => void handleShareDiagnostics()}
       />
     );
