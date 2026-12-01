@@ -84,7 +84,7 @@ const completeUpload: LocalOverride = {
       .withIndex("by_owner_upload_id", (q) =>
         q.eq("ownerTokenIdentifier", ownerTokenIdentifier).eq("uploadId", args.uploadId),
       )
-      .first()) as StagedUpload | null;
+      .first()) as unknown as StagedUpload | null;
     if (!upload?.providerPublicId || upload.providerPublicId !== args.publicId) {
       return { state: "failed", failure: { code: "normalization_failed", retryable: true } };
     }
