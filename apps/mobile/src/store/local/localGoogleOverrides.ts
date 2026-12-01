@@ -54,7 +54,7 @@ const linkAccount: LocalOverride = {
     const accounts = (await ctx.db
       .query("googleAccounts")
       .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", ownerTokenIdentifier))
-      .collect()) as Array<Doc<"googleAccounts">>;
+      .collect()) as unknown as Array<Doc<"googleAccounts">>;
     const existing = accounts.find((account) => account.googleSub === googleSub);
     if (!existing && accounts.length > 0) throw new Error(ONE_GOOGLE_ACCOUNT);
     if (existing) {
