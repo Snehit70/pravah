@@ -128,6 +128,15 @@ As built (slice 6):
 - **Merging into a non-empty cloud account** (the user signed in on web earlier): the upload appends. It never deletes cloud data.
 - After cutover, the SQLite file is kept read-only for one release as a rollback net, then deleted.
 
+**As built (slice 9, the request):**
+- `src/lib/syncRequest.ts` holds the request on the device (`pravah_sync_request_v1`, so the Danger Zone wipe removes it): none, pending or approved, with the account's email and the server's request time. `syncRequestCloud.ts` supplies the real sign-in and server calls; tests use fakes.
+- "Request sync" signs in through better-auth with the Google SDK's ID token and calls `requestCloudAccess` over a one-off `ConvexHttpClient`. Local mode still mounts no Convex provider, so nothing runs `users.store` and nothing subscribes. If the request fails, the session is signed out at once.
+- The sign-in always shows the account picker. If Gmail and Calendar are linked on the phone, the confirm says which account keeps them connected. Signing out of the Google SDK keeps its grants, and the device token source already asks for a reconnect when the phone's account no longer matches (slice 8).
+- `getAccessState` runs on launch and when the app returns to the foreground, only while pending, with backoff: 1 minute, doubling, up to 6 hours. "Check now" skips the wait. A failed or offline check counts as a check. A cancel made during a check wins.
+- "Cancel request" signs out of Pravah and forgets the request on the device. The server keeps its request time. If the server answers "none", the app does the same.
+- The local Danger Zone wipe signs the request's session out before it removes anything, so no session can boot the app into the cloud.
+- Approved shows in Account. Starting the upload is slice 10.
+
 ### 6. Gmail, Calendar and images in local mode
 - `@react-native-google-signin` `signIn` → `addScopes([gmail.readonly | calendar.readonly])` → `getTokens()` before each call. No refresh token is stored. Re-consent and revocation are handled. **No Pravah account is created.**
 - The Gmail and Calendar REST fetch code is ported from `gmailScan.ts`/`calendarImport.ts` to the device. The pure models move to a shared package.
@@ -199,8 +208,9 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 6. **Local boot and de-gating.** The stored mode, the login button with the reinstall guard, the mode gate with no Convex provider in local mode, the widget headless path, the snapshot guard, export, Danger Zone, locked-feature blur. Behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1`.
 7. **Local images.** The image functions run on the device, with local overrides for the four provider actions. Images keep working in local mode with nothing sent anywhere.
 8. **Local Gmail/Calendar (on-device).** The Google functions run on the device with the phone's Google sign-in as their token source. One account, linked on the phone; Settings → Sync unlocked in local mode.
-9. **Request → approve → upload.** Raw-import mutation, ID map and remap, resumable batches, image upload, Google re-link.
-10. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
+9. **Request sync.** Settings → Account in local mode: sign in, request, pending with foreground checks and backoff, cancel, approved. No upload yet.
+10. **Upload and cutover.** Raw-import mutation, ID map and remap, resumable batches, image upload, Google re-link, switch to the cloud tree.
+11. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
 
 ## Acceptance Criteria
 - An existing cloud user who updates sees no new screen and no behavior change. Existing tests and Maestro flows pass unchanged.
