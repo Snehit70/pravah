@@ -3390,7 +3390,7 @@ const styles = createThemedStyles({
     backgroundColor: colors.borderSubtle,
   },
   lockedOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
     gap: spacing.xs,

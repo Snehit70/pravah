@@ -3,7 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "../../../../convex/_generated/api";
 import { hasCachedAuthSessionHint } from "../lib/auth-client";
 import { classifyError, mobileLogger } from "../lib/logger";
-import { useSessionSource } from "../lib/sessionSource";
+import { useSessionSource } from "../lib/sessionSourceContext";
 import { useActiveWorkspace } from "../lib/workspaceMode";
 import { useStoreMutation } from "../store";
 import type { MobileTask } from "../components/TaskCard";
