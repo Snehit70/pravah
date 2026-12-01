@@ -261,6 +261,13 @@ export default defineSchema({
     .index("by_owner_operation_id", ["ownerTokenIdentifier", "operationId"])
     .index("by_owner_created_at", ["ownerTokenIdentifier", "createdAt"])
     .index("by_owner_group_created_at", ["ownerTokenIdentifier", "operationGroupId", "createdAt"]),
+  /** Maps a local-mode document to the cloud document its upload created,
+   *  so a retried or resumed upload never creates it twice. */
+  localImports: defineTable({
+    ownerTokenIdentifier: v.string(),
+    localId: v.string(),
+    cloudId: v.string(),
+  }).index("by_owner_local", ["ownerTokenIdentifier", "localId"]),
   tasks: defineTable({
     title: v.string(),
     description: v.optional(v.string()),

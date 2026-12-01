@@ -8,6 +8,7 @@ import {
   Appearance,
   AppState,
   BackHandler,
+  Modal,
   Pressable,
   Share,
   StyleSheet,
@@ -29,7 +30,7 @@ import {
 } from "./src/store";
 import { convexStore } from "./src/store/convexStore";
 import { CloudSessionSource } from "./src/lib/sessionSource";
-import { deleteLocalWorkspace, openLocalWorkspace } from "./src/store/local/localWorkspace";
+import { closeLocalWorkspace, deleteLocalWorkspace, openLocalWorkspace } from "./src/store/local/localWorkspace";
 import { uploadLocally } from "./src/store/local/localImageOverrides";
 import {
   ActiveWorkspaceContext,
@@ -41,7 +42,14 @@ import {
   type WorkspaceMode,
 } from "./src/lib/workspaceMode";
 import { useConfirm } from "./src/hooks/useConfirm";
-import { cancelSyncRequest, checkSyncRequest, loadSyncRequest, resetSyncRequest } from "./src/lib/syncRequest";
+import {
+  cancelSyncRequest,
+  checkSyncRequest,
+  completeSyncRequest,
+  loadSyncRequest,
+  resetSyncRequest,
+} from "./src/lib/syncRequest";
+import type { UploadProgress } from "./src/lib/syncUpload";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { authStorageReady } from "./src/lib/auth-client";
@@ -794,6 +802,70 @@ function MobileApp() {
     resetWorkspaceMode();
     await deleteLocalWorkspace();
   }, [clearAllGoals, clearSnapshot, googleSignOut, session?.kind, setIsSettingsModalOpen]);
+
+  // Moves an approved local workspace to the cloud: uploads it, then remounts
+  // the app on the cloud tree. Until the switch, nothing local changes, so a
+  // failure leaves the workspace as it was and "Start sync" can run again.
+  const [syncUpload, setSyncUpload] = useState<UploadProgress | null>(null);
+  const handleStartSync = useCallback(async () => {
+    const accepted = await confirm({
+      title: "Move to the cloud?",
+      message:
+        "Your Tasks and Goals upload to your account, and Pravah keeps them in sync from then on. Link Gmail and Calendar again afterwards. Keep the app open until it finishes.",
+      confirmLabel: "Start sync",
+    });
+    if (!accepted) return;
+    setIsSettingsModalOpen(false);
+    setSyncUpload({ done: 0, total: 0 });
+    try {
+      const [{ authedCloudClient, syncRequestDeps }, { exportLocalWorkspaceRef }, { uploadWorkspace }] =
+        await Promise.all([
+          import("./src/lib/syncRequestCloud"),
+          import("./src/store/local/localUploadOverrides"),
+          import("./src/lib/syncUpload"),
+        ]);
+      let client = await authedCloudClient();
+      if (!client) {
+        // The session from the request ended. Sign in again to continue.
+        setSyncUpload(null);
+        if (!(await syncRequestDeps.signIn())) return;
+        setSyncUpload({ done: 0, total: 0 });
+        client = await authedCloudClient();
+        if (!client) throw new Error("Could not reach Pravah. Try again.");
+      }
+      const cloud = client;
+      const { runtime } = await openLocalWorkspace();
+      const workspace = await runtime.query(exportLocalWorkspaceRef, {});
+      await uploadWorkspace(workspace, (batch) => cloud.mutation(api.localImport.importBatch, batch), setSyncUpload);
+      mobileLogger.info("local_sync_uploaded", {
+        goals: workspace.goals.length,
+        tasks: workspace.tasks.length,
+        goalLinks: workspace.goalLinks.length,
+      });
+
+      // The switch. Reminders, the snapshot and widgets name local task ids;
+      // the cloud workspace rebuilds them. The SQLite file stays on the phone
+      // as a rollback copy until a later release removes it.
+      const { cancelAllRemindersAsync } = await import("./src/lib/syncReminders");
+      await cancelAllRemindersAsync().catch(() => undefined);
+      await clearSnapshot();
+      await clearHomeWidgets();
+      await completeSyncRequest();
+      await setWorkspaceMode("cloud");
+      await closeLocalWorkspace();
+    } catch (error) {
+      setSyncUpload(null);
+      const { ConvexError } = await import("convex/values");
+      const notApproved = error instanceof ConvexError && error.data === "cloud_access_required";
+      mobileLogger.warn("local_sync_upload_failed", { errorType: classifyError(error), notApproved });
+      showToast({
+        kind: "error",
+        message: notApproved
+          ? "This account is not approved for sync."
+          : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
+      });
+    }
+  }, [clearSnapshot, confirm, setIsSettingsModalOpen, showToast]);
 
   const handleExportTasks = useCallback(async () => {
     if (!session || !hasLiveWorkspaceData || shouldUseWorkspaceSnapshot) {
@@ -2032,8 +2104,19 @@ function MobileApp() {
         onExportTasks={() => void handleExportTasks()}
         onExportDiagnostics={() => void handleShareDiagnostics()}
         onWipeLocalData={handleWipeLocalData}
+        onStartSync={() => void handleStartSync()}
         showToast={showToast}
       />
+      <Modal visible={syncUpload !== null} animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
+        <BootScreen
+          title="Moving your workspace to the cloud"
+          detail={
+            syncUpload && syncUpload.total > 0
+              ? `${syncUpload.done} of ${syncUpload.total} uploaded. Keep Pravah open.`
+              : "Keep Pravah open."
+          }
+        />
+      </Modal>
       <CompletedTaskSheet
         task={selectedCompletedTask}
         linkedGoalName={

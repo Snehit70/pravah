@@ -7,6 +7,7 @@ import { indexCatalogFromSchema, LocalDatabase } from "./localDatabase";
 import { localGoogleOverrides, type LocalGoogleDevice } from "./localGoogleOverrides";
 import { localImageOverrides } from "./localImageOverrides";
 import { localModules } from "./localModules";
+import { localUploadOverrides } from "./localUploadOverrides";
 import { LocalRuntime } from "./localRuntime";
 import { createLocalStore } from "./localStore";
 import { openSqlitePersistence, type LocalPersistence } from "./sqlitePersistence";
@@ -54,7 +55,7 @@ export async function openLocalStore(options: OpenLocalStoreOptions = {}): Promi
   const runtime = new LocalRuntime({
     db,
     modules: localModules,
-    overrides: { ...localImageOverrides, ...localGoogleOverrides(google) },
+    overrides: { ...localImageOverrides, ...localGoogleOverrides(google), ...localUploadOverrides },
     identity: { tokenIdentifier, subject: persistence.deviceId, issuer: "local" },
     persist: (changes) => persistence.write(changes),
     onScheduledError: (name, error) => mobileLogger.warn("local.scheduled_failed", { name, ...describeErrorForDiagnostics(error) }),
