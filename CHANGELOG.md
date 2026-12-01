@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.25.0](https://github.com/Snehit70/pravah/compare/web-v1.24.0...web-v1.25.0) (2026-12-01)
+
+
+### Features
+
+* **mobile:** add widgets to the home screen from Settings ([c59e87f](https://github.com/Snehit70/pravah/commit/c59e87fb3bec1109dd3614d3a0e7d9842cb08899))
+* **mobile:** add widgets to the home screen from Settings ([c592d2c](https://github.com/Snehit70/pravah/commit/c592d2cfcff815a34d567098d26275da8c648d00))
+* **mobile:** collect today's finished tasks in a Done section on Today ([072ccf5](https://github.com/Snehit70/pravah/commit/072ccf51becbe8251428b40912f030e7546b4728))
+* **mobile:** collect today's finished tasks in a Done section on Today ([40cf777](https://github.com/Snehit70/pravah/commit/40cf777acfc1b5b2c532c6850de09cc3cea18e9f))
+* **mobile:** import today and next 7 days with preview ([a43fdad](https://github.com/Snehit70/pravah/commit/a43fdad168c815c64a6f42ecb107c8aba8f69a2b))
+* **mobile:** import today and next 7 days with preview ([4024256](https://github.com/Snehit70/pravah/commit/4024256a6b2bb08d4e198e97f98904cf3d82128d))
+* **mobile:** manage linked Google accounts in Settings → Sync ([4b8c60e](https://github.com/Snehit70/pravah/commit/4b8c60ee2e6a0c666a0b6da1e2713d819b53439b))
+* **mobile:** manage linked Google accounts in Settings → Sync ([2e1d548](https://github.com/Snehit70/pravah/commit/2e1d548d44073cc547949b6b80c8564729dbeec7))
+* **mobile:** redesign Sync settings to match the other settings pages ([223a938](https://github.com/Snehit70/pravah/commit/223a938a4daa14f09e6764d0225ed8f3ed6d2cec))
+* **mobile:** redesign Sync settings to match the other settings pages ([b8ba73d](https://github.com/Snehit70/pravah/commit/b8ba73dbb469b1f18ac4bcde86f8175d645feac6))
+* **mobile:** scan and review Gmail in Sync settings ([751dd23](https://github.com/Snehit70/pravah/commit/751dd231565ce9c27167701900ddbec62cbd014e))
+* **mobile:** split Sync settings into Calendar, Gmail and Google accounts pages ([cf8f772](https://github.com/Snehit70/pravah/commit/cf8f7721c7e28210234bc4f96bed5373db246d35))
+* **mobile:** split Sync settings into Calendar, Gmail and Google accounts pages ([1e4318f](https://github.com/Snehit70/pravah/commit/1e4318f43b29f9ac9fcc50b275b7fd1c5af7acaa))
+* **sync:** add linked Google accounts with server OAuth ([8a4daf3](https://github.com/Snehit70/pravah/commit/8a4daf3d1ad83096bc945234d4158406275ea379))
+* **sync:** add linked Google accounts with server OAuth ([7dd804a](https://github.com/Snehit70/pravah/commit/7dd804a3ef6449b37a9e7f698b3c85aac670d167))
+* **sync:** calendar import preview and confirm ([8b0cbab](https://github.com/Snehit70/pravah/commit/8b0cbabf828679c37e79b7edbc2d64e90a43dfa4))
+* **sync:** calendar import preview and confirm ([0b2b164](https://github.com/Snehit70/pravah/commit/0b2b1646557020b6fdc2638adb9a25b722c93bf2))
+* **sync:** retire browser-token calendar import ([82382d2](https://github.com/Snehit70/pravah/commit/82382d28f9bfb4d278517d43d03192ce38799a26))
+* **sync:** scan Gmail for actionable mail ([108eeae](https://github.com/Snehit70/pravah/commit/108eeae6898a14d786cba36735f08ca5e2b17e12))
+* **sync:** scan Gmail for actionable mail ([00ffe82](https://github.com/Snehit70/pravah/commit/00ffe825e303e21839d4ce95c6db3fc48fe8410f))
+
+
+### Bug Fixes
+
+* **gmail:** let dated mail and mailing lists through the scan ([7df41ae](https://github.com/Snehit70/pravah/commit/7df41aefa0cba83f63d9c0bea7c44faafa063981))
+* **gmail:** restore the sentence helper the date scan uses ([589b939](https://github.com/Snehit70/pravah/commit/589b9397520f4c77c09c28c5396419c2ba223565))
+* **mobile:** accent colours and tighter rows in the calendar import preview ([1da39d2](https://github.com/Snehit70/pravah/commit/1da39d25ac9dffdcc66960976e596addfc70f380))
+* **mobile:** batch large calendar imports and undos ([f4b07f6](https://github.com/Snehit70/pravah/commit/f4b07f6dfdd59b241f04ddb4ac81da648be0ee00))
+* **mobile:** count account activity minutes down, not to nearest ([a177033](https://github.com/Snehit70/pravah/commit/a17703399da517ec4859837c67a13ab86333c4ba))
+* **mobile:** count scan age minutes down, not to nearest ([5080041](https://github.com/Snehit70/pravah/commit/508004102441a1933f5168f75f496a4305cd0182))
+* **mobile:** fall back to HTTP status for empty sign-in rejections ([e5452e1](https://github.com/Snehit70/pravah/commit/e5452e18506362ace8d20225d300a879eb7339e3))
+* **mobile:** keep Gmail review reachable and scan state across Sync pages ([2e43f57](https://github.com/Snehit70/pravah/commit/2e43f575d2de61d9b15590d185fced016fa0a49d))
+* **mobile:** keep overdue card count and honor confirmations seen while settling ([92d9795](https://github.com/Snehit70/pravah/commit/92d979552bdb89d75e8e4b2a1bffd72bab89f50d))
+* **mobile:** keep settled completions in Done while the server catches up ([efc7caa](https://github.com/Snehit70/pravah/commit/efc7caa8c807eab30cb501fb17674a48156e5036))
+* **mobile:** keep the overdue bar inside the Today widget's row budget ([f25e1bf](https://github.com/Snehit70/pravah/commit/f25e1bfbbb9bc395b3f9fbc25f796a468e6cbce6))
+* **mobile:** match home widgets to the app's overdue and styling conventions ([c9f7004](https://github.com/Snehit70/pravah/commit/c9f70042eb3eaa0d1ef3fe7cba80cff4d53edce0))
+* **mobile:** match home widgets to the app's overdue and styling conventions ([27c8d39](https://github.com/Snehit70/pravah/commit/27c8d39f6ae77bdc26450bb3b0e60f9b8a8b04f8))
+* **mobile:** offer the compact capture widget in Settings ([6207a0d](https://github.com/Snehit70/pravah/commit/6207a0d8a37a8bd019611f2b2fbc325bac2c2506))
+* **mobile:** release Done holds once the server confirms them ([be68078](https://github.com/Snehit70/pravah/commit/be68078184781ffc101ae0de3123b9aee1b449f7))
+* **mobile:** resume partial calendar imports without changing batches ([78e783f](https://github.com/Snehit70/pravah/commit/78e783f35d0262f8744de8d3bfb3a039a8bb0211))
+* **mobile:** skip linked accounts query while signed out ([3ad5361](https://github.com/Snehit70/pravah/commit/3ad536146677772c657b718e977b71f86f4cb4d2))
+* **mobile:** surface server-rejected Google sign-ins instead of failing silently ([e232ee2](https://github.com/Snehit70/pravah/commit/e232ee2456fade8a775e5f5be172c52e02d5f5ee))
+* **mobile:** surface server-rejected Google sign-ins instead of failing silently ([9902cab](https://github.com/Snehit70/pravah/commit/9902cabf841c380c60d104cc2dc77a8d920a7ae3))
+* **mobile:** use sans badges in the calendar import preview ([a320aa3](https://github.com/Snehit70/pravah/commit/a320aa3c247ef0ad983f78acd9b39d86ede17e40))
+* **mobile:** use the accent colour for Gmail review Add buttons and date chips ([a2c88b9](https://github.com/Snehit70/pravah/commit/a2c88b931e96bedc35d85c9c137cbb4e7f2188a4))
+* **mobile:** use the accent colour for Gmail review Add buttons and date chips ([81f443a](https://github.com/Snehit70/pravah/commit/81f443aa372f1077eb3b2ec4abf60b8f9dee5dea))
+* **scripts:** derive the mobile site URL from the kept Convex URL ([c90707d](https://github.com/Snehit70/pravah/commit/c90707d933a9431f225825f98830494e88b850c5))
+* **sync:** expire past-due Gmail review rows through a deadline index ([52f2683](https://github.com/Snehit70/pravah/commit/52f26837abe1dc91e165febc1975d24720a9a494))
+* **sync:** keep Gmail undo and scans working on edge cases ([1dec5c5](https://github.com/Snehit70/pravah/commit/1dec5c546c0fa59be8be2f9351dd163becbf9869))
+* **sync:** report capped previews and keep per-copy import timestamps ([e21b7a8](https://github.com/Snehit70/pravah/commit/e21b7a801b606ba926138aea45e7345108a046ce))
+* **sync:** satisfy BufferSource types and isolate the link callback in route tests ([0e49ee3](https://github.com/Snehit70/pravah/commit/0e49ee3d074557a978642d40f85046141267a2c1))
+* **web:** serve linked accounts in demo mode ([08dc984](https://github.com/Snehit70/pravah/commit/08dc9841e2ffd44992be118ae84a43f5a69d8369))
+
 ## [1.24.0](https://github.com/Snehit70/pravah/compare/web-v1.23.0...web-v1.24.0) (2026-11-22)
 
 
