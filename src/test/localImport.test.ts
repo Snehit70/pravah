@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import schema from "../../convex/schema";
@@ -14,6 +14,8 @@ import {
 } from "../../apps/mobile/src/store/local/localUploadOverrides";
 import { planUpload, UPLOAD_BATCH, uploadWorkspace, type ImportBatch } from "../../apps/mobile/src/lib/syncUpload";
 
+// Goal progress comes from the write triggers, which setup.ts turns off.
+vi.unmock("../../convex/writeServer");
 const modules = import.meta.glob("../../convex/**/*.ts");
 const CLOUD_OWNER = "cloud-user";
 
