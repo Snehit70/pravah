@@ -282,6 +282,9 @@ function runQuery(name: string, args: any): unknown {
       const user = data.user;
       return { _id: "demo-user", name: user.name, email: user.email, emailVerified: true };
     }
+    case "users:getAccessState": {
+      return { state: "approved", requestedAt: undefined, enforced: false };
+    }
     case "automation:listCredentials": {
       return data.credentials
         .slice()
