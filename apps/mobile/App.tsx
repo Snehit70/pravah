@@ -41,6 +41,7 @@ import {
   type WorkspaceMode,
 } from "./src/lib/workspaceMode";
 import { useConfirm } from "./src/hooks/useConfirm";
+import { cancelSyncRequest, checkSyncRequest, loadSyncRequest, resetSyncRequest } from "./src/lib/syncRequest";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { authStorageReady } from "./src/lib/auth-client";
@@ -330,6 +331,35 @@ function MobileApp() {
       void setWorkspaceMode("cloud");
     }
   }, [sessionKind, storedWorkspaceMode]);
+
+  // A local workspace that asked for sync checks the answer when the app
+  // comes to the foreground (with backoff while it stays pending). Nothing
+  // else in local mode talks to Pravah's servers.
+  const isLocalWorkspace = storedWorkspaceMode === "local";
+  useEffect(() => {
+    if (!isLocalWorkspace) return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        if ((await loadSyncRequest()).status !== "pending") return;
+        const { syncRequestDeps } = await import("./src/lib/syncRequestCloud");
+        const next = await checkSyncRequest(syncRequestDeps);
+        if (!cancelled && next.status === "approved") {
+          showToast({ kind: "info", message: "Sync approved. See Settings, Account." });
+        }
+      } catch (error) {
+        mobileLogger.warn("sync_request_check_failed", { errorType: classifyError(error) });
+      }
+    };
+    void check();
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") void check();
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [isLocalWorkspace, showToast]);
 
   // ── Notifications ────────────────────────────────────────────────────
 
@@ -742,6 +772,13 @@ function MobileApp() {
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
 
   const handleWipeLocalData = useCallback(async () => {
+    if (session?.kind !== "cloud") {
+      // A local workspace has no account, except the one a sync request
+      // signed in with. Sign it out before the wipe forgets the request, so
+      // nothing is left that could boot into the cloud.
+      const { syncRequestDeps } = await import("./src/lib/syncRequestCloud");
+      await cancelSyncRequest(syncRequestDeps).catch(() => undefined);
+    }
     const { wipeLocalAppData } = await import("./src/lib/dataReset");
     await wipeLocalAppData();
     clearAllGoals();
@@ -750,8 +787,8 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     await clearSnapshot();
     await clearHomeWidgets();
-    // A local workspace has no account to sign out of.
     if (session?.kind === "cloud") await googleSignOut();
+    resetSyncRequest();
     // The wipe removed the stored mode, so this tree unmounts for the sign-in
     // screen. A closed local store reads as loading until then.
     resetWorkspaceMode();

@@ -24,6 +24,7 @@ import {
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
 import { useStoreMutation, useStoreQuery } from "../store";
 import { useCloudFeatures } from "../lib/workspaceMode";
+import { cancelSyncRequest, checkSyncRequest, requestSync, useSyncRequest } from "../lib/syncRequest";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
@@ -2290,7 +2291,81 @@ type AccountSectionProps = {
   onSignOut: () => void;
 };
 
-function LocalAccountSection() {
+function formatRequestDate(at: number | null) {
+  return at === null ? null : new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+/**
+ * Account for a local workspace: where the data lives, and the request to
+ * sync it. Requesting signs in with Google but changes nothing else until
+ * the request is approved.
+ */
+function LocalAccountSection({
+  showToast,
+  linkedGoogleEmail,
+}: {
+  showToast: SettingsSheetProps["showToast"];
+  /** The Google account Gmail and Calendar use on this phone, if any. */
+  linkedGoogleEmail: string | null;
+}) {
+  const request = useSyncRequest();
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState<"request" | "check" | "cancel" | null>(null);
+
+  const run = async (kind: NonNullable<typeof busy>, work: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(kind);
+    try {
+      await work();
+    } catch (error) {
+      haptic.error();
+      showToast({ kind: "error", message: error instanceof Error && error.message ? error.message : "Something went wrong. Try again." });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onRequest = () =>
+    run("request", async () => {
+      const accepted = await confirm({
+        title: "Request sync?",
+        message: linkedGoogleEmail
+          ? `Sign in with Google to ask for sync. Use ${linkedGoogleEmail} to keep Gmail and Calendar connected; another account means reconnecting them. Everything stays on this phone until the request is approved.`
+          : "Sign in with Google to ask for sync. Everything stays on this phone until the request is approved.",
+        confirmLabel: "Sign in",
+      });
+      if (!accepted) return;
+      const { syncRequestDeps } = await import("../lib/syncRequestCloud");
+      const next = await requestSync(syncRequestDeps);
+      if (next) haptic.success();
+    });
+
+  const onCheck = () =>
+    run("check", async () => {
+      const { syncRequestDeps } = await import("../lib/syncRequestCloud");
+      const next = await checkSyncRequest(syncRequestDeps, { force: true });
+      showToast({
+        kind: "info",
+        message: next.status === "approved" ? "Sync approved." : next.status === "pending" ? "Still waiting for approval." : "The request is no longer open.",
+      });
+    });
+
+  const onCancel = () =>
+    run("cancel", async () => {
+      const accepted = await confirm({
+        title: "Cancel the sync request?",
+        message: "This signs out of the account you asked with. Your Tasks stay on this phone.",
+        confirmLabel: "Cancel request",
+        cancelLabel: "Keep",
+        destructive: true,
+      });
+      if (!accepted) return;
+      const { syncRequestDeps } = await import("../lib/syncRequestCloud");
+      await cancelSyncRequest(syncRequestDeps);
+    });
+
+  const requestedOn = request && request.status !== "none" ? formatRequestDate(request.requestedAt) : null;
+
   return (
     <View style={styles.screenBody}>
       <View style={[styles.settingBlock, styles.sectionCard]}>
@@ -2302,6 +2377,57 @@ function LocalAccountSection() {
           Uninstalling the app or deleting everything in Data & diagnostics removes them for good. Export them from Data & diagnostics to keep a copy.
         </Text>
       </View>
+      {request === undefined ? null : request.status === "none" ? (
+        <View style={[styles.settingBlock, styles.sectionCard]}>
+          <Text style={styles.settingLabel}>Sync</Text>
+          <Text style={styles.settingHelp}>
+            Keep your Tasks in the cloud and unlock the CLI, agent access and more Google accounts. Sync opens by request.
+          </Text>
+          <Pressable
+            onPress={() => void onRequest()}
+            disabled={busy !== null}
+            accessibilityRole="button"
+            accessibilityLabel="Request sync"
+            style={({ pressed }) => [styles.softButton, busy !== null && styles.softButtonDisabled, pressed && { opacity: 0.6 }]}
+          >
+            <Text style={styles.softButtonText}>{busy === "request" ? "Requesting…" : "Request sync"}</Text>
+          </Pressable>
+        </View>
+      ) : request.status === "pending" ? (
+        <View style={[styles.settingBlock, styles.sectionCard]}>
+          <Text style={styles.settingLabel}>Sync requested</Text>
+          <Text style={styles.settingHelp}>
+            {requestedOn ? `Asked as ${request.email} on ${requestedOn}.` : `Asked as ${request.email}.`} Everything stays on this phone until the request is approved. Pravah checks when you open the app.
+          </Text>
+          <View style={styles.syncRequestActions}>
+            <Pressable
+              onPress={() => void onCheck()}
+              disabled={busy !== null}
+              accessibilityRole="button"
+              accessibilityLabel="Check the sync request now"
+              style={({ pressed }) => [styles.softButton, busy !== null && styles.softButtonDisabled, pressed && { opacity: 0.6 }]}
+            >
+              <Text style={styles.softButtonText}>{busy === "check" ? "Checking…" : "Check now"}</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void onCancel()}
+              disabled={busy !== null}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel the sync request"
+              style={({ pressed }) => [styles.softButton, busy !== null && styles.softButtonDisabled, pressed && { opacity: 0.6 }]}
+            >
+              <Text style={styles.softButtonText}>Cancel request</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : (
+        <View style={[styles.settingBlock, styles.sectionCard]}>
+          <Text style={styles.settingLabel}>Sync approved</Text>
+          <Text style={styles.settingHelp}>
+            {request.email} can sync. Your Tasks, Goals and images move to the cloud in one step.
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -2436,6 +2562,8 @@ function renderDetailScreen(
     isWiping: boolean;
     onWipeLocalData: () => void;
     cloudFeatures: boolean;
+    /** The Google account linked on this phone in local mode, if any. */
+    linkedGoogleEmail: string | null;
     mobileRelease: ReturnType<typeof useMobileRelease>;
     onOpenWhatsNew: () => void;
     onOpenSyncPage: (page: SettingsSyncPage) => void;
@@ -2494,7 +2622,9 @@ function renderDetailScreen(
     case "data":
       return <DataSection {...props} />;
     case "account":
-      if (!props.cloudFeatures) return <LocalAccountSection />;
+      if (!props.cloudFeatures) {
+        return <LocalAccountSection showToast={props.showToast} linkedGoogleEmail={props.linkedGoogleEmail} />;
+      }
       return <AccountSection onSignOut={props.onSignOut} />;
     case "about":
       if (navigation.page === "whats-new") {
@@ -3228,6 +3358,7 @@ export function SettingsSheet({
                 isWiping,
                 onWipeLocalData: () => void handleWipeLocalData(),
                 cloudFeatures,
+                linkedGoogleEmail: googleAccounts[0]?.email ?? null,
                 mobileRelease,
                 onOpenWhatsNew: handleOpenWhatsNew,
                 onOpenSyncPage: handleOpenSyncPage,
@@ -3494,6 +3625,11 @@ const styles = createThemedStyles({
   },
   softButtonDisabled: {
     opacity: 0.5,
+  },
+  syncRequestActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.sm,
   },
   softButtonText: {
     ...typography.bodyMd,
