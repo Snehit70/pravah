@@ -51,12 +51,19 @@ async function seededPhone() {
 
 async function cloudState(root: Awaited<ReturnType<typeof cloud>>["root"]) {
   return root.run(async (ctx) => {
-    const owned = <T extends "tasks" | "goals" | "goalLinks">(table: T) =>
-      ctx.db.query(table).withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", CLOUD_OWNER)).collect();
     return {
-      tasks: await owned("tasks"),
-      goals: await owned("goals"),
-      goalLinks: await owned("goalLinks"),
+      tasks: await ctx.db
+        .query("tasks")
+        .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", CLOUD_OWNER))
+        .collect(),
+      goals: await ctx.db
+        .query("goals")
+        .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", CLOUD_OWNER))
+        .collect(),
+      goalLinks: await ctx.db
+        .query("goalLinks")
+        .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", CLOUD_OWNER))
+        .collect(),
       progress: await ctx.db
         .query("goalProgress")
         .withIndex("by_owner_goal", (q) => q.eq("ownerTokenIdentifier", CLOUD_OWNER).eq("goalClientId", "goal-run"))
