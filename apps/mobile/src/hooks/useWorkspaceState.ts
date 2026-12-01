@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api } from "../../../../convex/_generated/api";
 import { hasCachedAuthSessionHint } from "../lib/auth-client";
+import { isCloudAccessRequired } from "../lib/cloudAccess";
 import { classifyError, mobileLogger } from "../lib/logger";
 import { useSessionSource } from "../lib/sessionSourceContext";
 import { useActiveWorkspace } from "../lib/workspaceMode";
@@ -149,10 +150,13 @@ export function useWorkspaceState() {
           return;
         }
         const message = "Could not finish loading your workspace.";
-        showToast({
-          kind: "error",
-          message,
-        });
+        // An account without cloud access gets the access screen instead.
+        if (!isCloudAccessRequired(error)) {
+          showToast({
+            kind: "error",
+            message,
+          });
+        }
         if (!cancelled) {
           setBootstrapReadyInternal(false);
           setBootstrapErrorInternal(message);
