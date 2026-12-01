@@ -177,6 +177,11 @@ export default defineSchema({
     image: v.optional(v.string()),
     tokenIdentifier: v.string(),
     legacyDataClaimedAt: v.optional(v.number()),
+    /** Cloud sync approval. Absent or false means not approved. The owner
+     *  flips it by hand in the Convex dashboard; there is no admin UI. */
+    cloudAccess: v.optional(v.boolean()),
+    /** First time this user asked for cloud sync from the mobile app. */
+    cloudAccessRequestedAt: v.optional(v.number()),
   }).index("by_token", ["tokenIdentifier"]),
   automationCredentials: defineTable({
     ownerTokenIdentifier: v.string(),
