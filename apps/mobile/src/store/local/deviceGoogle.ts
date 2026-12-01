@@ -1,7 +1,7 @@
 import { GoogleSignin, type User } from "@react-native-google-signin/google-signin";
 import type { Doc } from "../../../../../convex/_generated/dataModel";
 import { GoogleReconnectRequiredError } from "../../../../../convex/googleAccounts";
-import { GOOGLE_SCOPES, type GoogleCapability } from "../../../../../convex/googleTokens";
+import { capabilitiesFromScopes, GOOGLE_SCOPES, type GoogleCapability } from "../../../../../convex/googleTokens";
 import type { DeviceGoogleAccount, LocalGoogleDevice } from "./localGoogleOverrides";
 
 /**
@@ -56,6 +56,12 @@ export const deviceGoogle: LocalGoogleDevice = {
   async accessToken(account: Doc<"googleAccounts">) {
     const user = await currentUser().catch(() => null);
     if (!user || user.user.id !== account.googleSub) throw new GoogleReconnectRequiredError(account._id);
+    // A fresh sign-in on this phone (sync request, sign-in screen) can come
+    // back without Gmail or Calendar. A reconnect asks for them again.
+    const missing = capabilitiesFromScopes(account.grantedScopes).some(
+      (capability) => !user.scopes.includes(GOOGLE_SCOPES[capability]),
+    );
+    if (missing) throw new GoogleReconnectRequiredError(account._id);
     return (await GoogleSignin.getTokens()).accessToken;
   },
   async forget() {
