@@ -71,11 +71,23 @@ A `PravahStore` interface (`apps/mobile/src/store`): tasks, goals, goal links, g
 - The store is selected once before the workspace tree mounts (`selectStore`). Switching stores remounts that tree, so hook order never changes.
 - An ESLint rule bans the raw `convex/react` data hooks in mobile code outside `src/store`. Account bootstrap (`useWorkspaceState`) and the release channel (`useMobileRelease`) stay on Convex.
 - `ConvexStore` wraps today's calls unchanged, including the `"skip"` timing, the retry queue and the snapshot.
-- `LocalStore` runs on SQLite with the same query shapes (inbox, near and later timeline, completed history, completed today, paginated goal tasks) and the same mutation semantics, including bulk capture with undo, reflow preview/apply/undo, soft delete with the 30-minute undo, and restore.
-- IDs: `LocalStore` exposes `_id` as a client UUID. `Id<"tasks">` is a branded string at runtime, so local IDs carry the same brand and no mobile type changes. The upload remaps them to server IDs (§5).
+- `LocalStore` answers the same references by running the server functions themselves on the device (§2), so query shapes (inbox, near and later timeline, completed history, completed today, paginated goal tasks) and mutation semantics (bulk capture with undo, reflow preview/apply/undo, soft delete with the 30-minute undo, restore) match by construction.
+- IDs: local documents get `<table>_<random>` IDs, so `normalizeId` can still tell tables apart. `Id<"tasks">` is a branded string at runtime, so local IDs carry the same brand and no mobile type changes. The upload remaps them to server IDs (§5).
 
-### 2. Shared domain modules
-Ordering and position, deadline/time validation, the lifecycle interpretation, the undo window and reflow planning move into pure modules that `convex/` and `LocalStore` both import. **This touches `tasks.ts`, the production path for web, CLI and the HTTP API.** Every extraction ships with parity tests against the current server behavior before any local code uses it.
+### 2. The server functions run on the device
+*Revised during implementation (slice 4). The council asked for pure domain modules extracted from `tasks.ts` and shared with `LocalStore`. The build runs the registered Convex functions instead, which leaves the web, CLI and HTTP code untouched.*
+
+Every Convex registration keeps its handler as `_handler`. `LocalRuntime` (`apps/mobile/src/store/local/`) looks a function reference up by name (`tasks:addTask`) in a fixed module list (`localModules.ts`: `tasks`, `goals`, `goalProgress`, `overdueReflow`) and calls that handler with a ctx backed by `LocalDatabase`:
+- `db`: get, insert, patch, replace, delete and `normalizeId`, in both the `(id)` and `(table, id)` forms, plus indexed queries with ranges, `order`, `filter`, `take`, `first`, `unique`, `collect` and cursor `paginate`. Ordering follows Convex: index fields, then `_creationTime`, then `_id`, compared with Convex's own `compareValues`. Index definitions come from `convex/schema.ts`.
+- `auth.getUserIdentity()` returns a device identity, so `requireTokenIdentifier` works unchanged.
+- `scheduler.runAfter`/`runAt` run local functions after the commit, in their own transaction. Server-only follow-ups (image provider cleanup) are dropped.
+- `runQuery`/`runMutation` share the caller's transaction, as in Convex.
+
+Mutations run one at a time and commit atomically; a handler that throws leaves nothing behind. Queries queue behind running mutations, so they read a consistent state. Arguments and results cross as Convex values (`undefined` fields drop, an `undefined` result arrives as `null`). The `writeServer` triggers (goal progress, watch projection) run too, because `customMutation` wraps `ctx.db` before the handler sees it.
+
+A function outside the module list, with no local override, is cloud-only and rejects with `CloudOnlyError`. Gmail, Calendar and images get local overrides in slices 7 and 8. A module joins the list only when its whole import graph is free of Node APIs, network calls and server environment variables.
+
+Parity tests (`src/test/localRuntimeParity.test.ts`) run the same scripts through `convex-test` and the local runtime and compare the outputs after normalizing IDs and timestamps: task lifecycle, inbox batches, goals with progress and pagination, reflow preview/apply/undo, plus raw `ctx.db` semantics. A server change that the device would run differently fails CI.
 
 ### 3. SQLite
 WAL mode. A single migration owner; the headless widget task waits for migrations and retries on busy. **Migrations are forward-compatible.** An OTA rollback (`mobile-rollback.yml`) republishes an older bundle against a newer schema, so the older bundle must be able to open it or refuse cleanly. The Danger Zone reset (`dataReset.ts:47`) also deletes the database file and the local image directory.
@@ -151,8 +163,8 @@ WAL mode. A single migration owner; the headless widget task waits for migration
 1. **Server hygiene.** Restrict `claimLegacyData` to the owner's identity, or retire it. Add `cloudAccess`/`cloudAccessRequestedAt`, `requestCloudAccess` and `getAccessState`. No enforcement.
 2. **Carrier APK.** `expo-sqlite` (unused) with its plugin config settled (WAL; no SQLCipher unless decided now). Native release.
 3. **Convex-only seam.** `PravahStore` extracted from `App.tsx` and the hooks, with no behavior change. Existing tests and Maestro pass unchanged.
-4. **Shared domain modules.** With parity tests against `tasks.ts`/`overdueReflow.ts`.
-5. **`LocalStore` behind a dev flag.** Tasks, goals, links, derived progress, reflow ledger, purge on open, forward-safe migrations.
+4. **Local runtime.** `LocalDatabase` and `LocalRuntime` run the `tasks`, `goals`, `goalProgress` and `overdueReflow` functions on the device, with parity tests against `convex-test` (§2). Not wired into the app yet.
+5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations.
 6. **Local boot and de-gating.** `pravah_mode`, the login button with the reinstall guard, reminders, the widget headless path, the snapshot guard, Kairo, export, Danger Zone, locked-feature blur.
 7. **Local images.**
 8. **Local Gmail/Calendar (on-device).**
