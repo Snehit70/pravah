@@ -92,6 +92,14 @@ Parity tests (`src/test/localRuntimeParity.test.ts`) run the same scripts throug
 ### 3. SQLite
 WAL mode. A single migration owner; the headless widget task waits for migrations and retries on busy. **Migrations are forward-compatible.** An OTA rollback (`mobile-rollback.yml`) republishes an older bundle against a newer schema, so the older bundle must be able to open it or refuse cleanly. The Danger Zone reset (`dataReset.ts:47`) also deletes the database file and the local image directory.
 
+As built (slice 5, `sqlitePersistence.ts`):
+- One file, `pravah-local.db`, with a `documents (id, table_name, body)` table holding each document as Convex JSON, and a `meta` table. New fields need no migration.
+- `PRAGMA user_version` records the layout. A bundle that finds a newer layout refuses to open it (`LocalDataTooNewError`) instead of writing to it.
+- `meta.device_id` is created with the database. Local documents belong to `local|<device_id>`, so a reset gives a new owner.
+- Every commit is written in one SQLite transaction **before** it reaches memory. A failed write fails the mutation and changes nothing.
+- On open, every document loads into memory and `tasks.purgeExpiredCancelledTasks` (a 72h cron in the cloud) runs once.
+- Live queries (`localQueryCache.ts`) re-run only when a commit touches a table they read, and keep the previous result object when nothing changed, so unchanged screens do not re-render. Paginated queries grow one query from the start instead of stitching pages.
+
 ### 4. Mode, auth and boot
 - `pravah_mode` (`local` | `cloud`) is stored separately from the auth session hint.
 - Boot: a cached session hint with `mode != local` → cloud, exactly as today. `mode == local` → local. Otherwise → the login screen.
@@ -164,7 +172,7 @@ WAL mode. A single migration owner; the headless widget task waits for migration
 2. **Carrier APK.** `expo-sqlite` (unused) with its plugin config settled (WAL; no SQLCipher unless decided now). Native release.
 3. **Convex-only seam.** `PravahStore` extracted from `App.tsx` and the hooks, with no behavior change. Existing tests and Maestro pass unchanged.
 4. **Local runtime.** `LocalDatabase` and `LocalRuntime` run the `tasks`, `goals`, `goalProgress` and `overdueReflow` functions on the device, with parity tests against `convex-test` (§2). Not wired into the app yet.
-5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations.
+5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations. The flag is `EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1` in a dev build: tasks and goals come from the device, and every function the device cannot run still goes to Convex (`withCloudFallback`). Release builds ignore it. Real local mode (slice 6) has no fallback.
 6. **Local boot and de-gating.** `pravah_mode`, the login button with the reinstall guard, reminders, the widget headless path, the snapshot guard, Kairo, export, Danger Zone, locked-feature blur.
 7. **Local images.**
 8. **Local Gmail/Calendar (on-device).**

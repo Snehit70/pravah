@@ -18,7 +18,16 @@ import {
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import Animated, { Easing, FadeIn, withTiming } from "react-native-reanimated";
-import { useStoreAction, useStoreClient, useStoreMutation, useStorePaginatedQuery, useStoreQuery } from "./src/store";
+import {
+  getActiveStore,
+  selectStore,
+  useStoreAction,
+  useStoreClient,
+  useStoreMutation,
+  useStorePaginatedQuery,
+  useStoreQuery,
+} from "./src/store";
+import type { OpenedLocalStore } from "./src/store/local/openLocalStore";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { authStorageReady } from "./src/lib/auth-client";
@@ -33,7 +42,7 @@ import { GeistMono_500Medium } from "@expo-google-fonts/geist-mono";
 import { ConvexClientProvider } from "./src/lib/convex";
 import { isIsoDate, toIsoDate } from "./src/lib/dates";
 import { imageTransferTrace } from "./src/lib/taskImageUploadDiagnostics";
-import { classifyError, createActionId, mobileLogger } from "./src/lib/logger";
+import { classifyError, createActionId, describeErrorForDiagnostics, mobileLogger } from "./src/lib/logger";
 import {
   getDiagnosticsSnapshot,
   initializeDiagnostics,
@@ -2075,6 +2084,53 @@ function LaunchGate({ children }: { children: ReactNode }) {
   );
 }
 
+// Dev builds only: EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1 keeps tasks and goals in
+// the device's SQLite database while everything else still uses Convex.
+// Release builds ignore it.
+const LOCAL_STORE_DEV_FLAG = __DEV__ && process.env.EXPO_PUBLIC_PRAVAH_LOCAL_STORE === "1";
+
+function LocalStoreDevGate({ children }: { children: ReactNode }) {
+  const [status, setStatus] = useState<"opening" | "ready" | Error>(
+    LOCAL_STORE_DEV_FLAG ? "opening" : "ready",
+  );
+
+  useEffect(() => {
+    if (!LOCAL_STORE_DEV_FLAG) return;
+    let disposed = false;
+    let opened: OpenedLocalStore | null = null;
+    const cloud = getActiveStore();
+    // Loaded on demand so the normal startup never evaluates the local runtime.
+    import("./src/store/local/openLocalStore")
+      .then(({ openLocalStore }) => openLocalStore({ cloudFallback: cloud }))
+      .then((result) => {
+        if (disposed) {
+          void result.close();
+          return;
+        }
+        opened = result;
+        selectStore(result.store);
+        mobileLogger.info("local_store_ready");
+        setStatus("ready");
+      })
+      .catch((error: unknown) => {
+        mobileLogger.error("local_store_open_failed", describeErrorForDiagnostics(error));
+        if (!disposed) setStatus(error instanceof Error ? error : new Error(String(error)));
+      });
+    return () => {
+      disposed = true;
+      if (!opened) return;
+      selectStore(cloud);
+      void opened.close();
+    };
+  }, []);
+
+  if (status === "opening") return <BootScreen detail="Opening local data." />;
+  if (status instanceof Error) {
+    return <BootScreen title="Local data failed to open" detail={status.message} />;
+  }
+  return <>{children}</>;
+}
+
 // ── Root ────────────────────────────────────────────────────────────────
 
 export default function App() {
@@ -2087,7 +2143,9 @@ export default function App() {
               <ConvexClientProvider>
                 <RootErrorBoundary>
                   <ConfirmProvider>
-                    <MobileApp />
+                    <LocalStoreDevGate>
+                      <MobileApp />
+                    </LocalStoreDevGate>
                   </ConfirmProvider>
                 </RootErrorBoundary>
               </ConvexClientProvider>
