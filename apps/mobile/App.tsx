@@ -337,6 +337,9 @@ function MobileApp() {
     });
     if (!accepted) return;
     mobileLogger.info("workspace_mode_chosen", { mode: "local" });
+    // A cloud session that expired skips sign-out, which would have cleared
+    // these. A new local workspace would import its Goals.
+    await forgetGoalCaches();
     await setWorkspaceMode("local");
   }, [confirm]);
 
@@ -845,8 +848,9 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     await clearSnapshot();
     await clearHomeWidgets();
-    await forgetGoalCaches();
     await googleSignOut();
+    // After the session ends, so no live goals query writes the caches back.
+    await forgetGoalCaches();
     // Back to the sign-in screen, which offers both ways in again.
     await setWorkspaceMode(null);
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
