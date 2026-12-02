@@ -27,7 +27,6 @@ import type { ToastState } from "../hooks/useWorkspaceState";
 import { useStoreMutation, useStoreQuery } from "../store";
 import { useCloudFeatures } from "../lib/workspaceMode";
 import { cancelSyncRequest, checkSyncRequest, requestSync, useSyncRequest } from "../lib/syncRequest";
-import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import * as SecureStore from "expo-secure-store";
@@ -2316,9 +2315,11 @@ function LocalAccountSection({
   showToast,
   linkedGoogleEmail,
   onStartSync,
+  onExportTasks,
 }: {
   showToast: SettingsSheetProps["showToast"];
   onStartSync: () => void;
+  onExportTasks: () => void;
   /** The Google account Gmail and Calendar use on this phone, if any. */
   linkedGoogleEmail: string | null;
 }) {
@@ -2390,20 +2391,46 @@ function LocalAccountSection({
   return (
     <View style={styles.screenBody}>
       <View style={[styles.settingBlock, styles.sectionCard]}>
-        <Text style={styles.settingLabel}>On this device</Text>
-        <Text style={styles.settingHelp}>
-          You are using Pravah without an account. Your Tasks and Goals are stored only on this phone and are never sent to Pravah's servers.
-        </Text>
-        <Text style={styles.settingHelp}>
-          Uninstalling the app or deleting everything in Data & diagnostics removes them for good. Export them from Data & diagnostics to keep a copy.
-        </Text>
+        <View style={styles.settingRow}>
+          <View style={styles.syncIconWrap}>
+            <AccountIcon color={colors.textSecondary} size={18} />
+          </View>
+          <View style={styles.settingCopy}>
+            <Text style={styles.settingLabel}>On this device</Text>
+            <Text style={styles.settingHelp}>
+              No account. Your Tasks and Goals live only on this phone and never reach Pravah's servers.
+            </Text>
+          </View>
+        </View>
+        <View style={styles.sectionDivider} />
+        <View style={styles.syncHintRow}>
+          <InfoCircleIcon color={colors.textMuted} size={14} strokeWidth={1.8} />
+          <Text style={styles.syncHintText}>
+            Uninstalling the app or deleting all data removes them for good.
+          </Text>
+        </View>
+        <Pressable
+          onPress={onExportTasks}
+          accessibilityRole="button"
+          accessibilityLabel="Export Tasks"
+          style={({ pressed }) => [styles.softButton, pressed && { opacity: 0.6 }]}
+        >
+          <Text style={styles.softButtonText}>Export a copy</Text>
+        </Pressable>
       </View>
       {request === undefined ? null : request.status === "none" ? (
         <View style={[styles.settingBlock, styles.sectionCard]}>
-          <Text style={styles.settingLabel}>Sync</Text>
-          <Text style={styles.settingHelp}>
-            Keep your Tasks in the cloud and unlock the CLI, agent access and more Google accounts. Sync opens by request.
-          </Text>
+          <View style={styles.settingRow}>
+            <View style={styles.syncIconWrap}>
+              <SyncIcon color={colors.textSecondary} size={18} />
+            </View>
+            <View style={styles.settingCopy}>
+              <Text style={styles.settingLabel}>Sync</Text>
+              <Text style={styles.settingHelp}>
+                Keep your Tasks in the cloud and unlock the CLI, agent access and more Google accounts. Sync opens by request.
+              </Text>
+            </View>
+          </View>
           <Pressable
             onPress={() => void onRequest()}
             disabled={busy !== null}
@@ -2466,34 +2493,47 @@ function LocalAccountSection({
 
 const LOCKED_FEATURES = {
   cli: {
-    title: "Access tokens",
-    body: "The pravah CLI and outside agents reach your Tasks through the cloud. They unlock once this workspace syncs.",
-    rows: ["CLI tokens", "Agent access", "Task writes"],
+    body: "The pravah CLI and outside agents reach your Tasks through the cloud, so they need this workspace to sync first.",
+    unlocks: "CLI tokens · Agent access · Task writes",
   },
 } as const;
 
-/** A cloud feature shown, dimmed and blurred, to a workspace that is not synced. */
-function LockedSection({ feature }: { feature: keyof typeof LOCKED_FEATURES }) {
+/**
+ * A cloud feature, for a workspace that does not sync. It says what the page
+ * needs and links to where to get it, rather than showing fake rows behind a
+ * blur (expo-blur barely blurs on Android, so the copy collided with them).
+ */
+function LockedSection({
+  feature,
+  onSetUpSync,
+}: {
+  feature: keyof typeof LOCKED_FEATURES;
+  onSetUpSync: () => void;
+}) {
   const copy = LOCKED_FEATURES[feature];
   return (
     <View style={styles.screenBody}>
-      <View style={[styles.sectionCard, styles.lockedCard]}>
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-          {copy.rows.map((row, index) => (
-            <View key={row}>
-              <View style={styles.lockedRow}>
-                <Text style={styles.settingLabel}>{row}</Text>
-                <View style={styles.lockedBar} />
-              </View>
-              {index < copy.rows.length - 1 ? <View style={styles.sectionDivider} /> : null}
-            </View>
-          ))}
+      <View style={[styles.settingBlock, styles.sectionCard]}>
+        <View style={styles.settingRow}>
+          <View style={styles.syncIconWrap}>
+            <SyncIcon color={colors.textSecondary} size={18} />
+          </View>
+          <View style={styles.settingCopy}>
+            <Text style={styles.settingLabel}>Needs sync</Text>
+            <Text style={styles.settingHelp}>{copy.body}</Text>
+          </View>
         </View>
-        <BlurView intensity={18} tint="dark" style={StyleSheet.absoluteFill} />
-        <View style={styles.lockedOverlay}>
-          <Text style={styles.lockedTitle}>Sync to unlock</Text>
-          <Text style={styles.lockedBody}>{copy.body}</Text>
-        </View>
+        <View style={styles.sectionDivider} />
+        <Text style={styles.lockedUnlocks}>{copy.unlocks}</Text>
+        <Pressable
+          onPress={onSetUpSync}
+          accessibilityRole="button"
+          accessibilityLabel="Set up sync"
+          style={({ pressed }) => [styles.softButton, pressed && { opacity: 0.6 }]}
+        >
+          <Text style={styles.softButtonText}>Set up sync</Text>
+          <ChevronRightIcon color={colors.textSecondary} size={14} />
+        </Pressable>
       </View>
     </View>
   );
@@ -2600,6 +2640,7 @@ function renderDetailScreen(
     mobileRelease: ReturnType<typeof useMobileRelease>;
     onOpenWhatsNew: () => void;
     onOpenSyncPage: (page: SettingsSyncPage) => void;
+    onOpenCategory: (category: SettingsCategoryKey) => void;
     expandedReleaseKeys: Record<string, boolean>;
     onToggleReleaseNotes: (releaseKey: string) => void;
   },
@@ -2616,7 +2657,9 @@ function renderDetailScreen(
         />
       );
     case "cli":
-      if (!props.cloudFeatures) return <LockedSection feature="cli" />;
+      if (!props.cloudFeatures) {
+        return <LockedSection feature="cli" onSetUpSync={() => props.onOpenCategory("account")} />;
+      }
       return (
         <CliCredentialsSection
           automationCredentials={props.automationCredentials}
@@ -2661,6 +2704,7 @@ function renderDetailScreen(
             showToast={props.showToast}
             linkedGoogleEmail={props.linkedGoogleEmail}
             onStartSync={props.onStartSync}
+            onExportTasks={props.onExportTasks}
           />
         );
       }
@@ -3405,6 +3449,7 @@ export function SettingsSheet({
                 mobileRelease,
                 onOpenWhatsNew: handleOpenWhatsNew,
                 onOpenSyncPage: handleOpenSyncPage,
+                onOpenCategory: handleOpenCategory,
                 expandedReleaseKeys,
                 onToggleReleaseNotes: handleToggleReleaseNotes,
               })
@@ -3545,39 +3590,9 @@ const styles = createThemedStyles({
   categoryCardLocked: {
     opacity: 0.55,
   },
-  lockedCard: {
-    overflow: "hidden",
-  },
-  lockedRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: spacing.md,
-    minHeight: 44,
-  },
-  lockedBar: {
-    width: 72,
-    height: 10,
-    borderRadius: radii.sm,
-    backgroundColor: colors.borderSubtle,
-  },
-  lockedOverlay: {
-    ...StyleSheet.absoluteFill,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.xs,
-    paddingHorizontal: spacing.xl,
-  },
-  lockedTitle: {
+  lockedUnlocks: {
     ...typography.bodyMd,
-    color: colors.textPrimary,
-    fontFamily: "Geist_600SemiBold",
-  },
-  lockedBody: {
-    ...typography.bodyMd,
-    color: colors.textSecondary,
-    lineHeight: 18,
-    textAlign: "center",
+    color: colors.textMuted,
   },
   categoryStatus: {
     ...typography.bodyMd,
