@@ -11,7 +11,7 @@ const APPEARANCE_SCHEMA_VERSION = 1;
 
 export type KairoResponseStyle = "concise" | "detailed";
 export type ReducedMotionOverride = "system" | "always" | "never";
-export type AccentColor = "purple" | "copper" | "teal" | "rose";
+export type AccentColor = "purple" | "copper" | "teal" | "rose" | "violet";
 export type Density = "cozy" | "compact";
 export type TimelineLayout = "list" | "carousel";
 export type ThemePreference = "system" | "light" | "dark";
@@ -75,7 +75,8 @@ function isValidTime(value: unknown): value is string {
 }
 
 function isAccentColor(value: unknown): value is AccentColor {
-  return value === "purple" || value === "copper" || value === "teal" || value === "rose";
+  return value === "purple" || value === "copper" || value === "teal" || value === "rose"
+    || value === "violet";
 }
 
 function isUndoWindow(value: unknown): value is UndoWindowMinutes {

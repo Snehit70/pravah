@@ -214,7 +214,7 @@ export function markSnapshotTaskDone(
 
 // ── Parsing (storage is untrusted: older versions, partial writes) ──────
 
-const ACCENTS: readonly AccentColor[] = ["purple", "copper", "teal", "rose"];
+const ACCENTS: readonly AccentColor[] = ["purple", "copper", "teal", "rose", "violet"];
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 
 export function parseWidgetSnapshot(raw: string | null | undefined): WidgetSnapshot | null {
