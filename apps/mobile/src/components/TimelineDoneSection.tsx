@@ -1,8 +1,9 @@
 /**
  * TimelineDoneSection — the "Done · N" fold at the bottom of Today on the Timeline.
  *
- * Completed tasks collect here as slim single-line rows (filled check, struck
- * title, goal dot, completion time) so open work keeps the top of the day.
+ * Completed tasks collect here as one quiet grouped list: a soft green check,
+ * the title in the completed tone, and a second line with the time and goal,
+ * so open work keeps the top of the day.
  * The fold starts expanded for a few rows and collapsed past that; the user's
  * own toggle wins after that. Tapping the check reopens the task, which sends
  * it back to the open list; tapping the row opens the editor.
@@ -13,9 +14,8 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import type { MobileTask } from "./TaskCard";
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "./UiIcons";
-import { colors, fonts, radii, spacing } from "../theme/tokens";
+import { colors, fonts, radii, spacing, typography } from "../theme/tokens";
 import { createThemedStyles } from "../theme/themeRuntime";
-import { goalPillFor } from "../theme/pills";
 import { DONE_SECTION_EXPANDED_MAX, formatDoneTime } from "../lib/timelineDone";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 
@@ -56,57 +56,54 @@ export function TimelineDoneSection({
         <Chevron color={colors.textMuted} size={18} strokeWidth={1.8} />
       </Pressable>
 
-      {expanded
-        ? tasks.map((task) => {
+      {expanded ? (
+        <View style={styles.list}>
+          {tasks.map((task, index) => {
             const goalName = getGoalName?.(String(task._id));
-            const goalColor = goalName ? goalPillFor(goalName).textColor : null;
             const doneAt = formatDoneTime(task.completedAt);
+            const meta = [doneAt, goalName].filter(Boolean).join(" · ");
             return (
               <Animated.View
                 key={String(task._id)}
                 entering={reducedMotion ? undefined : FadeIn.duration(220)}
+                style={[styles.row, index > 0 && styles.rowDivided]}
               >
                 {/* Sibling pressables, not nested: each is its own focus stop. */}
-                <View style={styles.row}>
-                  <Pressable
-                    onPress={() => onReopen?.(task)}
-                    disabled={!onReopen}
-                    hitSlop={6}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: true, disabled: !onReopen }}
-                    accessibilityLabel={`Mark ${task.title} incomplete`}
-                    style={({ pressed }) => [styles.checkHit, pressed && styles.pressed]}
-                  >
-                    <View style={[styles.check, !onReopen && styles.checkDisabled]}>
-                      <CheckIcon size={13} color={colors.textInverse} strokeWidth={2.4} />
-                    </View>
-                  </Pressable>
-                  <Pressable
-                    onPress={onPress ? () => onPress(task) : undefined}
-                    disabled={!onPress}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${task.title}, done${doneAt ? ` at ${doneAt}` : ""}`}
-                    accessibilityHint={onPress ? "Double tap to edit." : undefined}
-                    style={({ pressed }) => [styles.body, pressed && onPress && styles.pressed]}
-                  >
-                    <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">
-                      {task.title}
+                <Pressable
+                  onPress={() => onReopen?.(task)}
+                  disabled={!onReopen}
+                  hitSlop={6}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: true, disabled: !onReopen }}
+                  accessibilityLabel={`Mark ${task.title} incomplete`}
+                  style={({ pressed }) => [styles.checkHit, pressed && styles.pressed]}
+                >
+                  <View style={[styles.check, !onReopen && styles.checkDisabled]}>
+                    <CheckIcon size={14} color={colors.success} strokeWidth={2.2} />
+                  </View>
+                </Pressable>
+                <Pressable
+                  onPress={onPress ? () => onPress(task) : undefined}
+                  disabled={!onPress}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${task.title}, done${doneAt ? ` at ${doneAt}` : ""}${goalName ? `, ${goalName}` : ""}`}
+                  accessibilityHint={onPress ? "Double tap to edit." : undefined}
+                  style={({ pressed }) => [styles.body, pressed && onPress && styles.pressed]}
+                >
+                  <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">
+                    {task.title}
+                  </Text>
+                  {meta ? (
+                    <Text style={styles.meta} numberOfLines={1} ellipsizeMode="tail">
+                      {meta}
                     </Text>
-                    {goalName && goalColor ? (
-                      <View style={styles.goal}>
-                        <View style={[styles.goalDot, { backgroundColor: goalColor }]} />
-                        <Text style={styles.goalText} numberOfLines={1} ellipsizeMode="tail">
-                          {goalName}
-                        </Text>
-                      </View>
-                    ) : null}
-                    {doneAt ? <Text style={styles.time}>{doneAt}</Text> : null}
-                  </Pressable>
-                </View>
+                  ) : null}
+                </Pressable>
               </Animated.View>
             );
-          })
-        : null}
+          })}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -138,24 +135,32 @@ const styles = createThemedStyles({
   pressed: {
     opacity: 0.68,
   },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
+  list: {
     marginTop: spacing.xs,
-    minHeight: 48,
     borderRadius: radii.md,
     borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
     backgroundColor: colors.bgSurface,
+    overflow: "hidden",
+  },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 56,
+    paddingLeft: spacing.md,
+  },
+  rowDivided: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.borderSubtle,
   },
   body: {
     flex: 1,
     minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
     alignSelf: "stretch",
+    justifyContent: "center",
+    gap: 2,
+    paddingVertical: spacing.sm,
     paddingRight: spacing.md,
   },
   checkHit: {
@@ -166,54 +171,26 @@ const styles = createThemedStyles({
     flexShrink: 0,
   },
   check: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 7,
     borderCurve: "continuous",
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.accent,
+    backgroundColor: colors.successMuted,
   },
   checkDisabled: {
     opacity: 0.45,
   },
   title: {
-    flexShrink: 1,
-    minWidth: 0,
     color: colors.textCompleted,
     fontFamily: fonts.sans,
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
-    textDecorationLine: "line-through",
   },
-  goal: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    flexShrink: 2,
-    minWidth: 0,
-    maxWidth: 110,
-  },
-  goalDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  goalText: {
-    flexShrink: 1,
+  meta: {
     color: colors.textMuted,
-    fontFamily: fonts.sans,
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  time: {
-    marginLeft: "auto",
-    paddingLeft: spacing.xs,
-    flexShrink: 0,
-    color: colors.textMuted,
-    fontFamily: fonts.sans,
-    fontSize: 12,
-    lineHeight: 16,
+    ...typography.bodyMd,
     fontVariant: ["tabular-nums"],
   },
 });
