@@ -84,6 +84,11 @@ const PAD_BOTTOM = 6;
 const READOUT_W = 104;
 const Y_AXIS_W = 28;
 const Y_AXIS_GAP = spacing.xs;
+/**
+ * An empty range has no scale worth reading, so the plot shrinks to a short
+ * band: the dotted baseline and one line of copy above it.
+ */
+const EMPTY_PLOT_H = 56;
 
 /**
  * The morph's line + area for one frame, built entirely inside one worklet.
@@ -191,11 +196,13 @@ export function HeroVelocityChart({
   comparisonLabel,
   delta,
   rawCounts,
-  height = 168,
+  height: fullHeight = 168,
 }: Props) {
   const reducedMotion = useReducedMotion();
   const [width, setWidth] = useState(0);
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
+  const hasData = series.some((p) => p.count > 0);
+  const height = hasData ? fullHeight : EMPTY_PLOT_H;
   const maxCount = Math.max(1, ...series.map((point) => point.count));
   const axisMax = Math.max(1, Math.ceil(maxCount));
 
@@ -222,7 +229,6 @@ export function HeroVelocityChart({
   }, [axisMax, series, width, height]);
 
   const baselineY = height - PAD_BOTTOM;
-  const hasData = series.some((p) => p.count > 0);
   const canScrub = geom.xs.length >= 2 && hasData;
 
   const axis = useMemo(() => {
@@ -398,11 +404,17 @@ export function HeroVelocityChart({
 
       <GestureDetector gesture={pan}>
         <View style={styles.chartWithAxis}>
-          <View style={styles.yAxis} importantForAccessibility="no-hide-descendants">
-            <Text style={styles.yAxisLabel}>{formatCountAxis(axisMax)}</Text>
-            <Text style={styles.yAxisLabel}>{formatCountAxis(axisMax / 2)}</Text>
-            <Text style={styles.yAxisLabel}>0</Text>
-          </View>
+          {/* With no data the axis would read "1, 1, 0": a scale for nothing. */}
+          {hasData ? (
+            <View
+              style={[styles.yAxis, { height }]}
+              importantForAccessibility="no-hide-descendants"
+            >
+              <Text style={styles.yAxisLabel}>{formatCountAxis(axisMax)}</Text>
+              <Text style={styles.yAxisLabel}>{formatCountAxis(axisMax / 2)}</Text>
+              <Text style={styles.yAxisLabel}>0</Text>
+            </View>
+          ) : null}
           <View style={styles.chartCol}>
             <View
               style={{ height }}
@@ -492,7 +504,7 @@ export function HeroVelocityChart({
 
               {!hasData ? (
               <View style={styles.emptyOverlay} pointerEvents="none">
-                <Text style={styles.emptyText}>Momentum takes shape here.</Text>
+                <Text style={styles.emptyText}>Finish a task to start the line.</Text>
               </View>
               ) : null}
             </View>
@@ -619,7 +631,6 @@ const styles = createThemedStyles({
   },
   yAxis: {
     width: Y_AXIS_W,
-    height: 168,
     paddingTop: PAD_TOP,
     paddingBottom: PAD_BOTTOM,
     justifyContent: "space-between",
