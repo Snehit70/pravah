@@ -24,7 +24,7 @@ import { Modal, Pressable, RefreshControl, StyleSheet, Text, View } from "react-
 import { FlatListWithScrollbar } from "../components/FlatListWithScrollbar";
 import Svg, { Path } from "react-native-svg";
 import InboxZeroArt from "../assets/icons/empty-inbox-zero.svg";
-import { colors, motion, radii, spacing, typography } from "../theme/tokens";
+import { colors, fonts, motion, radii, spacing, typography } from "../theme/tokens";
 import { createThemedStyles } from "../theme/themeRuntime";
 import type { MobileTask } from "../components/TaskCard";
 import { InboxTaskRow } from "../components/InboxTaskRow";
@@ -395,9 +395,9 @@ export function InboxScreen({
         hitSlop={12}
         accessibilityRole="button"
         accessibilityLabel="Capture a task"
-        style={({ pressed }) => [styles.emptyCtaWrap, pressed && { opacity: 0.6 }]}
+        style={({ pressed }) => [styles.emptyAction, pressed && { opacity: 0.75 }]}
       >
-        <Text style={styles.emptyCta}>Capture a task</Text>
+        <Text style={styles.emptyActionText}>Capture a task</Text>
       </Pressable>
     </Animated.View>
   );
@@ -821,5 +821,20 @@ const styles = createThemedStyles({
   emptyCta: {
     color: colors.accent,
     ...typography.micro,
+  },
+  // Matches the Goals empty state's Add goal button.
+  emptyAction: {
+    minHeight: 44,
+    paddingHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radii.lg,
+    backgroundColor: colors.accent,
+  },
+  emptyActionText: {
+    ...typography.bodyMd,
+    fontFamily: fonts.sansSemibold,
+    color: colors.textInverse,
   },
 });
