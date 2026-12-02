@@ -2359,7 +2359,14 @@ function LocalAccountSection({
       const next = await checkSyncRequest(syncRequestDeps, { force: true });
       showToast({
         kind: "info",
-        message: next.status === "approved" ? "Sync approved." : next.status === "pending" ? "Still waiting for approval." : "The request is no longer open.",
+        message:
+          next.status === "approved"
+            ? "Sync approved."
+            : next.status !== "pending"
+              ? "The request is no longer open."
+              : next.signedOut
+                ? `Sign in with ${next.email} to check the request.`
+                : "Still waiting for approval.",
       });
     });
 
@@ -2410,7 +2417,10 @@ function LocalAccountSection({
         <View style={[styles.settingBlock, styles.sectionCard]}>
           <Text style={styles.settingLabel}>Sync requested</Text>
           <Text style={styles.settingHelp}>
-            {requestedOn ? `Asked as ${request.email} on ${requestedOn}.` : `Asked as ${request.email}.`} Everything stays on this phone until the request is approved. Pravah checks when you open the app.
+            {requestedOn ? `Asked as ${request.email} on ${requestedOn}.` : `Asked as ${request.email}.`} Everything stays on this phone until the request is approved.{" "}
+            {request.signedOut
+              ? `You were signed out of ${request.email}. Check now signs you in again.`
+              : "Pravah checks when you open the app."}
           </Text>
           <View style={styles.syncRequestActions}>
             <Pressable
