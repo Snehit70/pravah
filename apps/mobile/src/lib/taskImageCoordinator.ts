@@ -1210,6 +1210,11 @@ export function createTaskImageCoordinator(dependencies: TaskImageCoordinatorDep
       });
     },
 
+    /** Resolves once the manifest holds every change made so far. */
+    saveManifest(): Promise<void> {
+      return persist();
+    },
+
     associateUploadsWithTask(taskId: string, uploadIds: string[]) {
       const existing = taskUploadOrder.get(taskId) ?? [];
       const ordered = [...existing, ...uploadIds.filter((uploadId) => !existing.includes(uploadId))];
