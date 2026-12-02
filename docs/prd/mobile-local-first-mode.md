@@ -206,6 +206,10 @@ As built (slice 14, mobile):
 - Settings is a full-screen modal, so it renders the app toast itself (`AppToast.tsx`).
 - "Request sync" asks with the Google account already linked on the phone, through a silent sign-in, so Gmail and Calendar stay connected. With no linked account, or when the phone is signed in to another one, it shows the account picker. To ask with another account, the user unlinks the linked one first.
 - A `cloud_access_required` bootstrap error raises no toast, since the boot screen already says why (`cloudAccess.ts`).
+- A sync request tells an ended session from an unreachable server (`cloudSession` in `syncRequestCloud.ts`). Offline, nothing signs in or out. When the session ended, "Start sync" and "Check now" sign in again with the account on the request and refuse any other. An automatic check only marks the request signed out, and Account says so.
+- Images moved after cutover stage outside the Add Task draft (`prepareBackground`), so an open draft can neither discard nor claim them.
+- Sign-out, leaving from the access screen and the cutover clear the Goals and goal-link caches (`forgetGoalCaches`). Otherwise the next workspace imported the old one's Goals, or read links that named local Task ids.
+- `automation.markCredentialUsed` checks cloud access like `resolveAutomationCredential`.
 - Owner runbook, before the flip in §7: raise `minimumRuntime` to the runtime that carries this slice with the "Mobile minimum runtime" workflow (`.github/workflows/mobile-minimum-runtime.yml`), so older installs update instead of meeting a gated server.
 
 ## Feature Matrix (local mode)
