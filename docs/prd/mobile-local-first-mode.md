@@ -178,6 +178,18 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 - Every owner-scoped function (tasks, goals, images, Google, intake, overdue reflow, automation) checks access through `authHelpers.ts`. The two direct-identity paths (`tasks.ts:947`, `automation.ts:181`) and the bearer-credential path check the owner too.
 - **Backfill:** `cloudAccess = true` for every distinct `ownerTokenIdentifier` found in the data tables and in `users`. Sign-ups between the backfill and enforcement are reconciled before the flip.
 
+**As built (slice 12, the gate, off until enforced):**
+- `requireTokenIdentifier` checks access when the deployment sets `CLOUD_ACCESS_ENFORCED=true`. Unapproved owners get `ConvexError("cloud_access_required")`. Actions check through `internal.users.hasCloudAccess`. With the variable unset nothing changes, and the phone never has it, so local mode is never gated.
+- Ungated: `users.store`, `users.requestCloudAccess`, `users.getAccessState` (which now also returns `enforced`), `auth.getCurrentUser`, the release endpoints, and the admin `x-api-key` HTTP path. The retired calendar actions only throw "moved".
+- `localImport.importBatch` requires approval whether or not the gate is on.
+- Direct-identity and credential paths: `exchangeBootstrapToken` refuses an unapproved token owner, `resolveAutomationCredential` returns null (HTTP 401), and `completeTaskFromWidget` answers `unauthenticated`.
+- `users:backfillCloudAccess` (internal, idempotent) approves every owner with tasks, goals, automation credentials or Google accounts, plus every users row that never asked for access. It adds a users row for owners without one. It leaves alone requesters with no cloud data and rows set to `false` by hand.
+- Owner runbook for the flip (after slice 13 ships, so clients show a pending screen instead of errors):
+  1. Deploy (`convex deploy` or a release workflow).
+  2. `npx convex run --prod users:backfillCloudAccess` and check the counts.
+  3. Run it again right before the flip, to catch sign-ups in between.
+  4. `npx convex env set --prod CLOUD_ACCESS_ENFORCED true`. To undo: `npx convex env remove --prod CLOUD_ACCESS_ENFORCED`.
+
 ### 8. Local data safety
 - An export from Settings (`task-metadata-export.ts` already exists) as JSON.
 - Android Auto Backup covers the SQLite file and the image directory. SecureStore keys are excluded, so the Google grant is re-consented after a restore. State this in Settings → Account.
@@ -227,7 +239,8 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 9. **Request sync.** Settings → Account in local mode: sign in, request, pending with foreground checks and backoff, cancel, approved. No upload yet.
 10. **Upload and cutover.** Raw-import mutation, ID map, resumable batches, switch to the cloud tree.
 11. **Images after cutover.** Each local image re-uploads to its task through the cloud image pipeline, in the background, with a held copy until the task claims it.
-12. **Enforce.** Web pending screen, `ownerTokenIdentifier` backfill and reconcile, check every client and credential path, bump `minimumRuntime`, flip the gate, enable local mode for new installs.
+12. **Server gate.** The access check in every owner-scoped and credential path, behind `CLOUD_ACCESS_ENFORCED` (off), and the backfill.
+13. **Clients and flip.** Web pending screen, mobile pending state in the cloud tree, local mode for new installs, bump `minimumRuntime`, then the owner runs the backfill and flips the gate.
 
 ## Acceptance Criteria
 - An existing cloud user who updates sees no new screen and no behavior change. Existing tests and Maestro flows pass unchanged.

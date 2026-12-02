@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import type { MutationCtx } from "./_generated/server";
-import { requireTokenIdentifier } from "./authHelpers";
+import { CLOUD_ACCESS_REQUIRED, ownerHasCloudAccess, requireIdentity } from "./authHelpers";
 import { mutation } from "./writeServer";
 
 /**
@@ -56,17 +56,12 @@ export const importedGoalLink = v.object({
  *  and goal-progress rows. */
 export const IMPORT_LIMITS = { goals: 100, tasks: 50, goalLinks: 100 } as const;
 
-export const CLOUD_ACCESS_REQUIRED = "cloud_access_required";
-
+/** Approval is required here even while the gate is off: the upload is the
+ *  step approval unlocks. */
 async function requireApprovedOwner(ctx: MutationCtx) {
-  const owner = await requireTokenIdentifier(ctx);
-  const user = await ctx.db
-    .query("users")
-    .withIndex("by_token", (q) => q.eq("tokenIdentifier", owner))
-    .unique();
-  // A ConvexError keeps its data in production, where messages are redacted.
-  if (user?.cloudAccess !== true) throw new ConvexError(CLOUD_ACCESS_REQUIRED);
-  return owner;
+  const { tokenIdentifier } = await requireIdentity(ctx);
+  if (!(await ownerHasCloudAccess(ctx, tokenIdentifier))) throw new ConvexError(CLOUD_ACCESS_REQUIRED);
+  return tokenIdentifier;
 }
 
 async function importedCloudId(ctx: MutationCtx, owner: string, localId: string) {

@@ -1,7 +1,7 @@
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { requireTokenIdentifier } from "./authHelpers";
+import { cloudAccessEnforced, ownerHasCloudAccess, requireCloudAccess, requireTokenIdentifier } from "./authHelpers";
 import { credentialNeedsUsageWrite } from "./automationCredentialUsage";
 import {
   automationScopeValidator,
@@ -198,6 +198,9 @@ export const exchangeBootstrapToken = mutation({
       });
       throw new Error("Bootstrap token expired");
     }
+
+    // The token's owner must still be approved for the cloud.
+    await requireCloudAccess(ctx, record.ownerTokenIdentifier);
 
     const credentialSecret = createSecret("pravah_cred");
     const credentialHash = await sha256Hex(credentialSecret);
@@ -427,6 +430,10 @@ export const resolveAutomationCredential = query({
   handler: async (ctx, args) => {
     const credential = await findActiveCredentialBySecret(ctx, args.credentialSecret);
     if (!credential) {
+      return null;
+    }
+    // An owner without cloud access has no working credential (HTTP 401).
+    if (cloudAccessEnforced() && !(await ownerHasCloudAccess(ctx, credential.ownerTokenIdentifier))) {
       return null;
     }
     // No Date.now() here. The same secret must stay a cache hit.
