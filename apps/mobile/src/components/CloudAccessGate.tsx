@@ -3,6 +3,7 @@ import { api } from "../../../../convex/_generated/api";
 import { useConfirm } from "../hooks/useConfirm";
 import { useGoogleAuth } from "../hooks/useGoogleAuth";
 import { removeWorkspaceSnapshot } from "../hooks/useWorkspaceSnapshot";
+import { forgetGoalCaches } from "../lib/goalsStorage";
 import { hasCachedAuthSessionHint } from "../lib/auth-client";
 import { cloudAccessHintFor, cloudAccessView } from "../lib/cloudAccess";
 import { readCloudAccessHint, writeCloudAccessHint } from "../lib/cloudAccessHint";
@@ -98,6 +99,7 @@ export function CloudAccessGate({ children }: { children: ReactNode }) {
     async (nextMode: "local" | null) => {
       await removeWorkspaceSnapshot();
       await clearHomeWidgets();
+      await forgetGoalCaches();
       await authSignOut();
       await setWorkspaceMode(nextMode);
     },
