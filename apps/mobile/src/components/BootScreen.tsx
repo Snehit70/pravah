@@ -1,5 +1,5 @@
 import { StatusBar } from "expo-status-bar";
-import { Pressable, SafeAreaView, StyleSheet, Text } from "react-native";
+import { Pressable, SafeAreaView, StyleSheet, Text, View } from "react-native";
 import Animated, {
   FadeIn,
   useAnimatedStyle,
@@ -21,8 +21,12 @@ type BootScreenProps = {
   detail?: string;
   actionLabel?: string;
   onActionPress?: () => void;
-  secondaryActionLabel?: string;
-  onSecondaryActionPress?: () => void;
+  /** Quieter text actions under the main one. */
+  secondaryActions?: { label: string; onPress: () => void }[];
+  /** While true, every action is disabled and reads as busy. */
+  busy?: boolean;
+  /** An error to show above the actions, read out when it appears. */
+  notice?: string | null;
   /** The line under everything. Null hides it. */
   footnote?: string | null;
 };
@@ -32,8 +36,9 @@ export function BootScreen({
   detail,
   actionLabel,
   onActionPress,
-  secondaryActionLabel,
-  onSecondaryActionPress,
+  secondaryActions,
+  busy = false,
+  notice,
   footnote = "Preparing your timeline, inbox, and Kairo.",
 }: BootScreenProps) {
   const glow = useSharedValue(0.9);
@@ -72,26 +77,40 @@ export function BootScreen({
         <Text style={styles.wordmark}>Pravah</Text>
         <Text style={styles.title}>{title}</Text>
         {detail ? <Text style={styles.detail}>{detail}</Text> : null}
+        {notice ? (
+          <Text style={styles.notice} accessibilityRole="alert" accessibilityLiveRegion="assertive">
+            {notice}
+          </Text>
+        ) : null}
         {actionLabel && onActionPress ? (
           <Pressable
             onPress={onActionPress}
+            disabled={busy}
             accessibilityRole="button"
             accessibilityLabel={actionLabel}
+            accessibilityState={{ disabled: busy, busy }}
             style={({ pressed }) => [styles.actionButton, pressed && { opacity: 0.75 }]}
           >
             <Text style={styles.actionText}>{actionLabel}</Text>
           </Pressable>
         ) : null}
-        {secondaryActionLabel && onSecondaryActionPress ? (
-          <Pressable
-            onPress={onSecondaryActionPress}
-            accessibilityRole="button"
-            accessibilityLabel={secondaryActionLabel}
-            hitSlop={8}
-            style={({ pressed }) => [styles.secondaryAction, pressed && { opacity: 0.6 }]}
-          >
-            <Text style={styles.secondaryActionText}>{secondaryActionLabel}</Text>
-          </Pressable>
+        {secondaryActions?.length ? (
+          <View style={styles.secondaryActions}>
+            {secondaryActions.map((action) => (
+              <Pressable
+                key={action.label}
+                onPress={action.onPress}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel={action.label}
+                accessibilityState={{ disabled: busy }}
+                hitSlop={8}
+                style={({ pressed }) => [styles.secondaryAction, (pressed || busy) && { opacity: 0.6 }]}
+              >
+                <Text style={styles.secondaryActionText}>{action.label}</Text>
+              </Pressable>
+            ))}
+          </View>
         ) : null}
         {footnote ? <Text style={styles.progress}>{footnote}</Text> : null}
       </Animated.View>
@@ -147,6 +166,16 @@ const styles = createThemedStyles({
     color: colors.accent,
     ...typography.bodyMd,
     fontWeight: "600",
+  },
+  notice: {
+    color: colors.error,
+    ...typography.bodyMd,
+    textAlign: "center",
+    maxWidth: 320,
+  },
+  secondaryActions: {
+    alignItems: "center",
+    gap: spacing.xs,
   },
   secondaryAction: {
     paddingVertical: spacing.xs,

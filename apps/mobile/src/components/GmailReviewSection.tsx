@@ -33,8 +33,8 @@ type Outcome =
 
 /**
  * Mail the Gmail scan flagged as possible tasks. Nothing becomes a task until
- * it is approved here. Results show in place with Undo: Settings is a
- * full-screen modal, so app toasts would be hidden behind it.
+ * it is approved here. Results show in place with Undo, next to the mail
+ * they came from.
  */
 export function GmailReviewSection() {
   // Skip while signed out so a session ending under an open Settings sheet
