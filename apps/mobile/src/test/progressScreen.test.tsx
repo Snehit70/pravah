@@ -307,7 +307,15 @@ describe("Progress screen", () => {
   it("shows a loaded empty history rather than waiting indefinitely", () => {
     renderScreen([]);
     expect(screen.queryByText("Loading Progress")).toBeNull();
-    expect(screen.getByText("Recent momentum")).toBeTruthy();
+    expect(screen.getByText("No progress yet.")).toBeTruthy();
+  });
+
+  it("swaps the charts for one empty state until the first completion", () => {
+    renderScreen([task("active", "Still in Inbox")]);
+    expect(screen.getByText("No progress yet.")).toBeTruthy();
+    expect(screen.queryByText("Recent momentum")).toBeNull();
+    expect(screen.queryByText("Rhythm")).toBeNull();
+    expect(screen.queryByText("Journey")).toBeNull();
   });
 
   it("switches the momentum range", () => {

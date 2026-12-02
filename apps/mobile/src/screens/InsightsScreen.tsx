@@ -39,6 +39,7 @@ import {
 import { SearchField } from "../components/SearchField";
 import { ProgressPageSkeleton } from "../components/LoadingSkeleton";
 import CompletionHistoryIcon from "../assets/icons/completion-history.svg";
+import ProgressPathArt from "../assets/icons/empty-progress-path.svg";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 import { useGoalLinks, useGoals } from "../hooks/useGoals";
 import {
@@ -240,6 +241,9 @@ export function InsightsScreen({
   }, [now, orderedCompleted, query, window]);
 
   const showInitialSkeleton = isLoading;
+  // Every chart here plots completions, so before the first one there is
+  // nothing to draw: one empty state replaces Momentum, Rhythm and Journey.
+  const neverCompleted = journeySeries.every((point) => point.count === 0);
 
   return (
     <View style={styles.root}>
@@ -268,6 +272,21 @@ export function InsightsScreen({
       >
         {showInitialSkeleton ? (
           <ProgressPageSkeleton />
+        ) : (
+          <>
+        {neverCompleted ? (
+          <View style={styles.emptyState}>
+            <ProgressPathArt
+              width={200}
+              height={88}
+              color={colors.textPrimary}
+              style={styles.emptyArt}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            />
+            <Text style={styles.emptyTitle}>No progress yet.</Text>
+            <Text style={styles.emptyText}>Finish a task and your progress starts here.</Text>
+          </View>
         ) : (
           <>
         <View>
@@ -304,6 +323,8 @@ export function InsightsScreen({
             bestStreak={best}
           />
         </View>
+          </>
+        )}
 
         {goalRows.length > 0 ? (
           <View>
@@ -590,6 +611,9 @@ const styles = createThemedStyles({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
     marginBottom: spacing.xs,
+  },
+  emptyArt: {
+    marginBottom: spacing.md,
   },
   emptyTitle: {
     ...typography.headline,
