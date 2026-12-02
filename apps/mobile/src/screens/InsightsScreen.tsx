@@ -66,6 +66,10 @@ type InsightsScreenProps = {
   tabBarHeight: number;
   onRefresh: () => Promise<void>;
   renderCompletedTaskItem: ({ item }: { item: MobileTask }) => JSX.Element;
+  /** Opens one goal on the Goals tab. */
+  onOpenGoal?: (goalId: string) => void;
+  /** Opens the Goals tab. */
+  onOpenGoals?: () => void;
 };
 
 const RANGE_DAYS: Record<RangeKey, number> = { "7d": 7, "30d": 30, "90d": 90 };
@@ -116,13 +120,24 @@ export function InsightsScreen({
   tabBarHeight,
   onRefresh,
   renderCompletedTaskItem,
+  onOpenGoal,
+  onOpenGoals,
 }: InsightsScreenProps) {
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const [historyVisible, setHistoryVisible] = useState(false);
   const [query, setQuery] = useState("");
-  const [window, setWindow] = useState<HistoryWindow>("7d");
+  // Opens on everything, so the list matches the count on the entry row.
+  const [window, setWindow] = useState<HistoryWindow>("all");
   const [range, setRange] = useState<RangeKey>("30d");
+  // First mount draws Momentum alone; Rhythm and Journey follow a frame later,
+  // so opening the tab paints and answers taps before the heavier charts land.
+  const [chartsReady, setChartsReady] = useState(false);
+  useEffect(() => {
+    if (chartsReady) return;
+    const frame = requestAnimationFrame(() => setChartsReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [chartsReady]);
   // The anchor every aggregation window hangs off. Re-anchored on foreground
   // and pull-to-refresh so a screen kept mounted across midnight doesn't keep
   // reporting ranges that end on yesterday.
@@ -206,13 +221,23 @@ export function InsightsScreen({
     [goals, links, tasks],
   );
   const todayKey = useMemo(() => localDateKey(now), [now]);
+  const overdueGoals = useMemo(
+    () => goalRows.filter((row) => row.goal.deadline && row.goal.deadline < todayKey).length,
+    [goalRows, todayKey],
+  );
 
   // ── History modal ─────────────────────────────────────────────────────
+  // Sorting and filtering hundreds of tasks is only worth doing while the
+  // history sheet is open; the entry row needs just the count.
   const orderedCompleted = useMemo(
-    () => [...completedTasks].sort((a, b) => completionTime(b) - completionTime(a)),
-    [completedTasks],
+    () =>
+      historyVisible
+        ? [...completedTasks].sort((a, b) => completionTime(b) - completionTime(a))
+        : [],
+    [completedTasks, historyVisible],
   );
   const historyTasks = useMemo(() => {
+    if (!historyVisible) return [];
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
@@ -238,7 +263,12 @@ export function InsightsScreen({
         .toLocaleLowerCase()
         .includes(normalizedQuery);
     });
-  }, [now, orderedCompleted, query, window]);
+  }, [historyVisible, now, orderedCompleted, query, window]);
+  const closeHistory = () => {
+    setHistoryVisible(false);
+    setQuery("");
+    setWindow("all");
+  };
 
   const showInitialSkeleton = isLoading;
   // Every chart here plots completions, so before the first one there is
@@ -308,10 +338,28 @@ export function InsightsScreen({
             comparisonLabel={RANGE_COMPARISON[range]}
             delta={delta}
           />
+          {completedTasks.length > 0 ? (
+            <Pressable
+              onPress={() => setHistoryVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel={`View completion history, ${completedTasks.length} tasks`}
+              style={({ pressed }) => [styles.historyButton, pressed && { opacity: 0.72 }]}
+            >
+              <CompletionHistoryIcon width={20} height={20} color={colors.textSecondary} />
+              <Text style={styles.historyButtonText}>Completion history</Text>
+              <View style={styles.historyButtonMeta}>
+                <Text style={styles.historyButtonCount}>{completedTasks.length}</Text>
+                <ChevronRightIcon color={colors.textDim} size={16} />
+              </View>
+            </Pressable>
+          ) : null}
         </View>
 
+        {chartsReady ? (
+          <>
         <View>
-          <SectionHeader label="Rhythm" caption="When you do your best work" />
+          {/* Rhythm follows the range control above, so it says which one. */}
+          <SectionHeader label="Rhythm" caption={`When you finish tasks, ${RANGE_PERIOD[range]}`} />
           <RhythmMiniCharts weekday={weekday} hour={hour} cycleDays={cycle} />
         </View>
 
@@ -324,47 +372,25 @@ export function InsightsScreen({
           />
         </View>
           </>
+        ) : null}
+          </>
         )}
 
         {goalRows.length > 0 ? (
           <View>
             <SectionHeader
               label="Goals in motion"
-              caption={`${goalRows.length} ${goalRows.length === 1 ? "goal" : "goals"} moving forward`}
+              caption={`${goalRows.length} ${goalRows.length === 1 ? "goal" : "goals"} open${
+                overdueGoals > 0 ? ` · ${overdueGoals} overdue` : ""
+              }`}
             />
             <GoalsProgress
               rows={goalRows.slice(0, GOALS_SHOWN)}
               todayKey={todayKey}
               moreCount={Math.max(0, goalRows.length - GOALS_SHOWN)}
+              onOpenGoal={onOpenGoal}
+              onOpenGoals={onOpenGoals}
             />
-          </View>
-        ) : null}
-
-        {orderedCompleted.length > 0 ? (
-          <View>
-            <SectionHeader label="Task history" />
-            <Pressable
-              onPress={() => setHistoryVisible(true)}
-              accessibilityRole="button"
-              accessibilityLabel={`View completion history, ${orderedCompleted.length} tasks`}
-              style={({ pressed }) => [styles.historyButton, pressed && { opacity: 0.72 }]}
-            >
-              <View style={styles.historyButtonIcon}>
-                <CompletionHistoryIcon
-                  width={20}
-                  height={20}
-                  color={colors.textSecondary}
-                />
-              </View>
-              <View style={styles.historyButtonCopy}>
-                <Text style={styles.historyButtonText}>View completion history</Text>
-                <Text style={styles.historyButtonSummary}>Browse completed tasks</Text>
-              </View>
-              <View style={styles.historyButtonMeta}>
-                <Text style={styles.historyButtonCount}>{orderedCompleted.length}</Text>
-                <ChevronRightIcon color={colors.textDim} size={16} />
-              </View>
-            </Pressable>
           </View>
         ) : null}
 
@@ -377,12 +403,12 @@ export function InsightsScreen({
         animationType={reducedMotion ? "none" : "slide"}
         presentationStyle="fullScreen"
         statusBarTranslucent
-        onRequestClose={() => setHistoryVisible(false)}
+        onRequestClose={closeHistory}
       >
         <View style={styles.historyRoot}>
           <View style={[styles.historyHeader, { paddingTop: insets.top + spacing.sm }]}>
             <Pressable
-              onPress={() => setHistoryVisible(false)}
+              onPress={closeHistory}
               hitSlop={12}
               accessibilityRole="button"
               accessibilityLabel="Back"
@@ -400,7 +426,7 @@ export function InsightsScreen({
                 <Text style={styles.historyTitle}>Completion history</Text>
               </View>
               <Text style={styles.historyCount}>
-                {historyTasks.length} {historyTasks.length === 1 ? "Task" : "Tasks"}
+                {historyTasks.length} {historyTasks.length === 1 ? "task" : "tasks"}
               </Text>
             </View>
             <View style={styles.headerSpacer} />
@@ -411,9 +437,9 @@ export function InsightsScreen({
               compact
               value={query}
               onChangeText={setQuery}
-              placeholder="Search completed Tasks"
+              placeholder="Search completed tasks"
               placeholderTextColor={colors.textMuted}
-              accessibilityLabel="Search completed Tasks"
+              accessibilityLabel="Search completed tasks"
             />
             <SlidingSegmented
               options={HISTORY_WINDOWS}
@@ -436,7 +462,7 @@ export function InsightsScreen({
                 <View style={styles.emptyIconWrap}>
                   <LedgerCheckIcon color={colors.textSecondary} size={28} />
                 </View>
-                <Text style={styles.emptyTitle}>No matching completed Tasks.</Text>
+                <Text style={styles.emptyTitle}>No matching completed tasks.</Text>
                 <Text style={styles.emptyText}>Change the search or time window.</Text>
               </View>
             }
@@ -501,40 +527,23 @@ const styles = createThemedStyles({
   },
   historyButton: {
     marginHorizontal: spacing.lg,
-    minHeight: 74,
+    marginTop: spacing.sm,
+    minHeight: 52,
     paddingHorizontal: spacing.lg,
-    paddingVertical: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
+    borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
+    borderColor: colors.border,
     backgroundColor: colors.bgCard,
-  },
-  historyButtonIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-  },
-  historyButtonCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
   },
   historyButtonText: {
     ...typography.title,
+    flex: 1,
+    minWidth: 0,
     color: colors.textPrimary,
-  },
-  historyButtonSummary: {
-    ...typography.bodyMd,
-    color: colors.textMuted,
-    lineHeight: 18,
   },
   historyButtonMeta: {
     flexDirection: "row",

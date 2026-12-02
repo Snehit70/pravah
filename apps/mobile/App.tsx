@@ -9,6 +9,7 @@ import {
   Appearance,
   AppState,
   BackHandler,
+  InteractionManager,
   Modal,
   Pressable,
   Share,
@@ -396,6 +397,11 @@ function MobileApp() {
   // ── Data ────────────────────────────────────────────────────────────
 
   const [laterDatesRequested, setLaterDatesRequested] = useState(false);
+  // Progress needs every completed task. Once asked for (first visit, or the
+  // idle warm-up below) the request latches for the session, so returning to
+  // the tab never waits on that query again.
+  const [progressHistoryRequested, setProgressHistoryRequested] = useState(false);
+  if (activeTab === "insights" && !progressHistoryRequested) setProgressHistoryRequested(true);
   const [selectedGoalForTasks, setSelectedGoalForTasks] = useState<string | null>(null);
   const progressSummary = useStoreQuery(api.goalProgress.list, session ? {} : "skip");
   const prepareProgress = useStoreMutation(api.goalProgress.prepare);
@@ -414,13 +420,17 @@ function MobileApp() {
   const nearTimelineEndDate = new Date();
   nearTimelineEndDate.setDate(nearTimelineEndDate.getDate() + 14);
   const nearTimelineEnd = toIsoDate(nearTimelineEndDate);
-  const needsWholeTimeline = isKairoActive || activeTab === "goals" || activeTab === "insights";
+  const needsWholeTimeline =
+    isKairoActive || activeTab === "goals" || activeTab === "insights" || progressHistoryRequested;
   if (needsWholeTimeline && !laterDatesRequested) setLaterDatesRequested(true);
   const includeLaterTimeline = laterDatesRequested || needsWholeTimeline;
   const requestLaterDates = useCallback(() => setLaterDatesRequested(true), []);
 
   const includeCompletedHistory =
-    isKairoActive || activeTab === "insights" || (activeTab === "goals" && !progressSummary?.ready);
+    isKairoActive ||
+    activeTab === "insights" ||
+    progressHistoryRequested ||
+    (activeTab === "goals" && !progressSummary?.ready);
   const {
     today,
     tomorrow,
@@ -451,6 +461,20 @@ function MobileApp() {
       activeTab === "goals" ||
       activeTab === "insights",
   });
+  // On a local workspace that history is an on-device read, so warm it once
+  // the first screen has settled rather than on the first tap into Progress.
+  // Cloud workspaces keep loading it on demand to spare the network.
+  useEffect(() => {
+    if (cloudFeatures || progressHistoryRequested || isTimelineLoading) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const task = InteractionManager.runAfterInteractions(() => {
+      timer = setTimeout(() => setProgressHistoryRequested(true), 1500);
+    });
+    return () => {
+      task.cancel();
+      if (timer) clearTimeout(timer);
+    };
+  }, [cloudFeatures, progressHistoryRequested, isTimelineLoading]);
   const taskImageBudgetStatus = useStoreQuery(
     api.taskImageBudget.getOwnerBudgetStatus,
     session && cloudFeatures && isAuthStorageReady ? {} : "skip"
@@ -1521,6 +1545,20 @@ function MobileApp() {
     setActiveTab("goals");
   }, [goalLinks, selectedCompletedTask, setActiveTab]);
 
+  const openGoalsFromProgress = useCallback((goalId?: string) => {
+    setFocusGoalId(goalId ?? null);
+    didManuallyChangeTabRef.current = true;
+    setActiveTab("goals");
+  }, [setActiveTab]);
+  const openGoalFromProgress = useCallback(
+    (goalId: string) => openGoalsFromProgress(goalId),
+    [openGoalsFromProgress],
+  );
+  const openAllGoalsFromProgress = useCallback(
+    () => openGoalsFromProgress(),
+    [openGoalsFromProgress],
+  );
+
   // Settings/sign-out are session-level affordances and must remain reachable
   // even while we're still rendering a workspace snapshot or boot shell.
   const canOpenSession = Boolean(session) && !sessionLoading;
@@ -1916,6 +1954,8 @@ function MobileApp() {
               tabBarHeight={tabBarHeight}
               onRefresh={handleRefresh}
               renderCompletedTaskItem={renderProgressCompletedTaskItem}
+              onOpenGoal={openGoalFromProgress}
+              onOpenGoals={openAllGoalsFromProgress}
             />
           </ScreenErrorBoundary>
         </Animated.View>
