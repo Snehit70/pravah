@@ -42,6 +42,8 @@ type AccessAnswer = { state: CloudAccessState; requestedAt?: number };
 
 /** The server, reached with the signed-in account's token. */
 export type SyncRequestCloud = {
+  /** The account the session belongs to. */
+  email: string;
   requestAccess(): Promise<AccessAnswer>;
   accessState(): Promise<AccessAnswer>;
 };
@@ -157,14 +159,34 @@ export function sameAccount(a: string, b: string): boolean {
  * a forced check signs in again with the account that asked; an automatic
  * one marks the request `signedOut`.
  */
-export async function checkSyncRequest(deps: SyncRequestDeps, options: { force?: boolean } = {}): Promise<SyncRequest> {
+export function checkSyncRequest(deps: SyncRequestDeps, options: { force?: boolean } = {}): Promise<SyncRequest> {
+  // One check at a time. "Check now" opens Google sign-in, and returning
+  // from it brings the app to the foreground, which starts a check.
+  const run = checking.then(() => checkOnce(deps, options));
+  checking = run.catch(() => undefined);
+  return run;
+}
+
+let checking: Promise<unknown> = Promise.resolve();
+
+async function checkOnce(deps: SyncRequestDeps, options: { force?: boolean }): Promise<SyncRequest> {
   const current = await loadSyncRequest();
   if (current.status !== "pending") return current;
   const now = deps.now();
   if (!options.force && now < current.nextCheckAt) return current;
   const checks = current.checks + 1;
-  const reach = () => deps.cloud().catch(() => null);
+  const reach = async () => {
+    const cloud = await deps.cloud().catch(() => null);
+    // A session left by another account (a sign-in that stopped before its
+    // account was checked) must not answer for this request.
+    if (cloud && cloud !== "signedOut" && !sameAccount(cloud.email, current.email)) {
+      await deps.signOut().catch(() => undefined);
+      return "signedOut" as const;
+    }
+    return cloud;
+  };
   let cloud = await reach();
+  let signedInAgain = false;
   if (cloud === "signedOut" && options.force) {
     const email = await deps.signIn(current.email);
     if (!email) {
@@ -179,6 +201,7 @@ export async function checkSyncRequest(deps: SyncRequestDeps, options: { force?:
       await deps.signOut().catch(() => undefined);
       throw new Error(`Sign in with ${current.email}, the account that asked.`);
     }
+    signedInAgain = true;
     cloud = await reach();
   }
   let answer: AccessAnswer | null = null;
@@ -199,7 +222,7 @@ export async function checkSyncRequest(deps: SyncRequestDeps, options: { force?:
         nextCheckAt: now + checkDelay(checks),
         checks,
         // Unreachable says nothing about the session; keep what was known.
-        signedOut: cloud === "signedOut" ? true : cloud ? undefined : current.signedOut,
+        signedOut: cloud === "signedOut" ? true : cloud || signedInAgain ? undefined : current.signedOut,
       };
   if (next.status === "none") await deps.signOut().catch(() => undefined);
   await save(next);
@@ -213,6 +236,15 @@ export async function cancelSyncRequest(deps: Pick<SyncRequestDeps, "signOut">):
   if (current.status === "none") return;
   await save({ status: "none" });
   await deps.signOut().catch(() => undefined);
+}
+
+/** The server turned the upload away: approval was taken back. The request
+ *  goes back to pending and is checked again at once, so Account shows what
+ *  the server says now. */
+export async function reopenSyncRequest(now: number): Promise<void> {
+  const current = await loadSyncRequest();
+  if (current.status !== "approved") return;
+  await save({ ...current, status: "pending", nextCheckAt: now, checks: 0 });
 }
 
 /** The upload finished and the app is moving to the cloud: the request is
@@ -230,6 +262,7 @@ export function resetSyncRequest() {
 export function resetSyncRequestForTests() {
   state = { loaded: false };
   loading = null;
+  checking = Promise.resolve();
 }
 
 function subscribe(listener: () => void) {

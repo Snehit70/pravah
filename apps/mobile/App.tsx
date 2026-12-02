@@ -50,6 +50,7 @@ import {
   checkSyncRequest,
   completeSyncRequest,
   loadSyncRequest,
+  reopenSyncRequest,
   resetSyncRequest,
   sameAccount,
 } from "./src/lib/syncRequest";
@@ -902,17 +903,25 @@ function MobileApp() {
         ]);
       const request = await loadSyncRequest();
       if (request.status !== "approved") throw new StartSyncError("The sync request is no longer open.");
+      const wrongAccount = `Sign in with ${request.email}, the account that asked for sync.`;
       let session = await cloudSession();
+      if (session.kind === "ready" && !sameAccount(session.email, request.email)) {
+        // Another account's session: its workspace is not this one.
+        await syncRequestDeps.signOut().catch(() => undefined);
+        session = { kind: "signedOut" };
+      }
       if (session.kind === "signedOut") {
         // The session from the request ended. Sign in again, with the
         // account that asked: a different one could be unapproved, or hold
         // someone else's workspace.
         setSyncUpload(null);
-        const email = await syncRequestDeps.signIn(request.email);
+        const email = await syncRequestDeps.signIn(request.email).catch(() => {
+          throw new StartSyncError(`Could not sign in with ${request.email}. Try again.`);
+        });
         if (!email) return;
         if (!sameAccount(email, request.email)) {
           await syncRequestDeps.signOut().catch(() => undefined);
-          throw new StartSyncError(`Sign in with ${request.email}, the account that asked for sync.`);
+          throw new StartSyncError(wrongAccount);
         }
         setSyncUpload({ done: 0, total: 0 });
         session = await cloudSession();
@@ -920,6 +929,7 @@ function MobileApp() {
       if (session.kind !== "ready") {
         throw new StartSyncError("Could not reach Pravah. Check your connection and try again.");
       }
+      if (!sameAccount(session.email, request.email)) throw new StartSyncError(wrongAccount);
       const cloud = session.client;
       const { runtime } = await openLocalWorkspace();
       const workspace = await runtime.query(exportLocalWorkspaceRef, {});
@@ -953,10 +963,13 @@ function MobileApp() {
       setSyncUpload(null);
       const notApproved = isCloudAccessRequired(error);
       mobileLogger.warn("local_sync_upload_failed", { errorType: classifyError(error), notApproved });
+      // Approval was withdrawn: the request waits again, and checks pick up
+      // a later approval.
+      if (notApproved) await reopenSyncRequest(Date.now()).catch(() => undefined);
       showToast({
         kind: "error",
         message: notApproved
-          ? "This account is not approved for sync."
+          ? "This account is not approved for sync anymore. The request is waiting again."
           : error instanceof StartSyncError
             ? error.message
             : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
