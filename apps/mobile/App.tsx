@@ -2305,12 +2305,7 @@ function LaunchGate({ children }: { children: ReactNode }) {
     return () => animation.stop();
   }, [handoffOpacity, launchReady, reducedMotion]);
 
-  if (!launchReady) {
-    const detail = !fontsLoaded
-      ? "Loading Pravah's interface."
-      : "Restoring your secure session cache.";
-    return <BootScreen detail={detail} />;
-  }
+  if (!launchReady) return <BootScreen />;
 
   return (
     <View style={launchStyles.container}>
@@ -2322,7 +2317,7 @@ function LaunchGate({ children }: { children: ReactNode }) {
           pointerEvents="none"
           style={[launchStyles.overlay, { opacity: handoffOpacity }]}
         >
-          <BootScreen detail="Opening your workspace." />
+          <BootScreen />
         </LegacyAnimated.View>
       ) : null}
     </View>
@@ -2398,7 +2393,7 @@ function WorkspaceModeGate() {
     );
   }
 
-  if (!local) return <BootScreen detail="Opening your workspace." />;
+  if (!local) return <BootScreen />;
   if ("error" in local) {
     return (
       <BootScreen

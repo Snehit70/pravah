@@ -126,7 +126,7 @@ export function CloudAccessGate({ children }: { children: ReactNode }) {
   const signOut = () => void run("signOut", () => leave(null));
 
   if (view.kind === "open") return <>{children}</>;
-  if (view.kind === "checking") return <BootScreen title="Checking your account…" footnote={null} />;
+  if (view.kind === "checking") return <BootScreen />;
 
   const usePhoneAction = { label: "Use on this phone instead", onPress: usePhone };
   const signOutAction = { label: busy === "signOut" ? "Signing out…" : "Sign out", onPress: signOut };
@@ -139,7 +139,6 @@ export function CloudAccessGate({ children }: { children: ReactNode }) {
       secondaryActions={[signOutAction]}
       busy={busy !== null}
       notice={notice}
-      footnote={null}
     />
   ) : (
     <BootScreen
@@ -150,7 +149,6 @@ export function CloudAccessGate({ children }: { children: ReactNode }) {
       secondaryActions={[usePhoneAction, signOutAction]}
       busy={busy !== null}
       notice={notice}
-      footnote={null}
     />
   );
 }
