@@ -54,6 +54,8 @@ const ROWS = 7;
 const LABEL_W = 30;
 const MIN_WEEKS = 14;
 const MONTH_LABEL_H = 16;
+/** Placeholder week shown before the first completed task. */
+const GHOST_WEEK = [0, 1, 2, 3, 4, 5, 6];
 
 /** "2026-07-03" → "Fri · Jul 3" (local, locale-stable). */
 function formatDayLabel(iso: string): string {
@@ -173,104 +175,114 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
 
   const gridH = ROWS * PITCH;
 
+  // Before the first completion the grid is a field of blanks, the legend keys
+  // a ramp nothing uses, and every stat reads zero. One placeholder week and a
+  // line say the same thing.
+  if (activeDays === 0) {
+    return (
+      <View style={styles.card}>
+        <View style={styles.ghostWeek} importantForAccessibility="no-hide-descendants">
+          {GHOST_WEEK.map((day) => (
+            <View key={day} style={styles.ghostCell} />
+          ))}
+        </View>
+        <Text style={styles.emptyText}>Each day you finish a task lights up here.</Text>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.card}>
-      {cells.length === 0 ? (
-        <Text style={styles.emptyText}>
-          Your consistency calendar fills in as you complete tasks over the days ahead.
-        </Text>
-      ) : (
-        <View>
-          <View
-            accessible
-            accessibilityRole="image"
-            accessibilityLabel={`Consistency calendar. ${activeDays} active days, current streak ${currentStreak} days, best ${bestStreak} days.`}
-            style={styles.gridRow}
-          >
-            {/* Fixed weekday gutter — stays put while the weeks scroll under it. */}
-            <View style={[styles.gutter, { height: gridH, marginTop: MONTH_LABEL_H }]}>
-              {LABELLED_ROWS.map((row) => (
-                <Text key={row} style={[styles.gutterLabel, { top: row * PITCH + 3 }]}>
-                  {WEEKDAY_LABELS[row]}
-                </Text>
-              ))}
-            </View>
-
-            <ScrollView
-              ref={scrollRef}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              // Open parked on today; the newest week is the one you came for.
-              onContentSizeChange={() =>
-                scrollRef.current?.scrollToEnd({ animated: false })
-              }
-              contentContainerStyle={{ paddingRight: spacing.xs }}
-            >
-              <View>
-                <View style={{ height: MONTH_LABEL_H, width: gridW }}>
-                  {months.map((m) => (
-                    <Text key={m.key} style={[styles.monthLabel, { left: m.x }]}>
-                      {m.label}
-                    </Text>
-                  ))}
-                </View>
-                <Svg width={Math.max(1, gridW)} height={gridH}>
-                  {cells.map((c) => (
-                    <Rect
-                      key={c.date}
-                      x={c.x}
-                      y={c.y}
-                      width={CELL}
-                      height={CELL}
-                      rx={4}
-                      fill={c.fill}
-                      stroke={selected?.date === c.date ? colors.accent : undefined}
-                      strokeWidth={selected?.date === c.date ? 2 : 0}
-                    />
-                  ))}
-                  {/* Transparent hit layer: the visible cell is 18px, but the
-                      target covers the full pitch so a fingertip can land. */}
-                  {cells.map((c) => (
-                    <Rect
-                      key={`hit-${c.date}`}
-                      x={c.x - GAP / 2}
-                      y={c.y - GAP / 2}
-                      width={PITCH}
-                      height={PITCH}
-                      fill="transparent"
-                      onPress={() => selectCell(c)}
-                    />
-                  ))}
-                </Svg>
-              </View>
-            </ScrollView>
+      <View>
+        <View
+          accessible
+          accessibilityRole="image"
+          accessibilityLabel={`Consistency calendar. ${activeDays} active days, current streak ${currentStreak} days, best ${bestStreak} days.`}
+          style={styles.gridRow}
+        >
+          {/* Fixed weekday gutter — stays put while the weeks scroll under it. */}
+          <View style={[styles.gutter, { height: gridH, marginTop: MONTH_LABEL_H }]}>
+            {LABELLED_ROWS.map((row) => (
+              <Text key={row} style={[styles.gutterLabel, { top: row * PITCH + 3 }]}>
+                {WEEKDAY_LABELS[row]}
+              </Text>
+            ))}
           </View>
 
-          {selected ? (
-            <Pressable
-              onPress={() => setSelected(null)}
-              accessibilityRole="button"
-              accessibilityLabel={`${formatDayLabel(selected.date)}, ${selected.count} completed. Tap to dismiss.`}
-              style={styles.detailRow}
-            >
-              <View style={[styles.detailDot, selected.count === 0 && styles.detailDotEmpty]} />
-              <Text style={styles.detailDate}>{formatDayLabel(selected.date)}</Text>
-              <Text style={styles.detailCount}>
-                {selected.count === 0 ? "no completions" : `${selected.count} completed`}
-              </Text>
-            </Pressable>
-          ) : (
-            <View style={styles.legendRow}>
-              <Text style={styles.legendText}>Less</Text>
-              <View style={[styles.legendCell, { backgroundColor: chart.heatmapEmpty }]} />
-              {chart.heatmapRamp.map((c) => (
-                <View key={c} style={[styles.legendCell, { backgroundColor: c }]} />
-              ))}
-              <Text style={styles.legendText}>More</Text>
+          <ScrollView
+            ref={scrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            // Open parked on today; the newest week is the one you came for.
+            onContentSizeChange={() =>
+              scrollRef.current?.scrollToEnd({ animated: false })
+            }
+            contentContainerStyle={{ paddingRight: spacing.xs }}
+          >
+            <View>
+              <View style={{ height: MONTH_LABEL_H, width: gridW }}>
+                {months.map((m) => (
+                  <Text key={m.key} style={[styles.monthLabel, { left: m.x }]}>
+                    {m.label}
+                  </Text>
+                ))}
+              </View>
+              <Svg width={Math.max(1, gridW)} height={gridH}>
+                {cells.map((c) => (
+                  <Rect
+                    key={c.date}
+                    x={c.x}
+                    y={c.y}
+                    width={CELL}
+                    height={CELL}
+                    rx={4}
+                    fill={c.fill}
+                    stroke={selected?.date === c.date ? colors.accent : undefined}
+                    strokeWidth={selected?.date === c.date ? 2 : 0}
+                  />
+                ))}
+                {/* Transparent hit layer: the visible cell is 18px, but the
+                    target covers the full pitch so a fingertip can land. */}
+                {cells.map((c) => (
+                  <Rect
+                    key={`hit-${c.date}`}
+                    x={c.x - GAP / 2}
+                    y={c.y - GAP / 2}
+                    width={PITCH}
+                    height={PITCH}
+                    fill="transparent"
+                    onPress={() => selectCell(c)}
+                  />
+                ))}
+              </Svg>
             </View>
-          )}
+          </ScrollView>
         </View>
-      )}
+
+        {selected ? (
+          <Pressable
+            onPress={() => setSelected(null)}
+            accessibilityRole="button"
+            accessibilityLabel={`${formatDayLabel(selected.date)}, ${selected.count} completed. Tap to dismiss.`}
+            style={styles.detailRow}
+          >
+            <View style={[styles.detailDot, selected.count === 0 && styles.detailDotEmpty]} />
+            <Text style={styles.detailDate}>{formatDayLabel(selected.date)}</Text>
+            <Text style={styles.detailCount}>
+              {selected.count === 0 ? "no completions" : `${selected.count} completed`}
+            </Text>
+          </Pressable>
+        ) : (
+          <View style={styles.legendRow}>
+            <Text style={styles.legendText}>Less</Text>
+            <View style={[styles.legendCell, { backgroundColor: chart.heatmapEmpty }]} />
+            {chart.heatmapRamp.map((c) => (
+              <View key={c} style={[styles.legendCell, { backgroundColor: c }]} />
+            ))}
+            <Text style={styles.legendText}>More</Text>
+          </View>
+        )}
+      </View>
 
       {/* Stats read as the summary of the calendar above them, not a scoreboard
           you're handed before you've seen the evidence. Active days leads: it's
@@ -450,10 +462,19 @@ const styles = createThemedStyles({
     backgroundColor: colors.borderSubtle,
     marginVertical: spacing.xs,
   },
+  ghostWeek: {
+    flexDirection: "row",
+    gap: GAP,
+  },
+  ghostCell: {
+    width: CELL,
+    height: CELL,
+    borderRadius: 4,
+    backgroundColor: chart.heatmapEmpty,
+  },
   emptyText: {
     ...typography.bodyMd,
     color: colors.textMuted,
-    paddingVertical: spacing.md,
     paddingRight: spacing.lg,
   },
 });
