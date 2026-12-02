@@ -212,6 +212,7 @@ const ACCENT_COLOR_OPTIONS: Array<{
   { value: "copper", label: "Copper" },
   { value: "teal", label: "Teal" },
   { value: "rose", label: "Rose" },
+  { value: "violet", label: "Violet" },
 ];
 const READ_ONLY_AUTOMATION_SCOPES = ["tasks:read", "review:read", "sync:read"] as const;
 const REPO_URL = "https://github.com/Snehit70/pravah";

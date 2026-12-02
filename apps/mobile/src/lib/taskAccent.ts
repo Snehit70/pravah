@@ -12,6 +12,7 @@ export function taskEmphasisColor(scheme: AccentColor): string {
     case "rose":
       return colors.error;
     case "purple":
+    case "violet":
       return colors.accent;
   }
 }

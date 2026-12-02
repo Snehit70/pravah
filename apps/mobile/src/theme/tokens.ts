@@ -184,6 +184,14 @@ const accentPalettes: Record<ResolvedAppearance, Record<AccentColor, {
       accentGlow: "rgba(152,81,106,0.27)",
       accentDim: "rgba(152,81,106,0.07)",
     },
+    // The glass violet of the sign-in P, deep enough to carry white text.
+    violet: {
+      accent: "#3f2a7a",
+      accentHover: "#33216a",
+      accentSoft: "rgba(63,42,122,0.16)",
+      accentGlow: "rgba(63,42,122,0.28)",
+      accentDim: "rgba(63,42,122,0.07)",
+    },
   },
   dark: {
     purple: {
@@ -213,6 +221,14 @@ const accentPalettes: Record<ResolvedAppearance, Record<AccentColor, {
       accentSoft: "rgba(208,173,185,0.15)",
       accentGlow: "rgba(208,173,185,0.21)",
       accentDim: "rgba(208,173,185,0.07)",
+    },
+    // The lit side of the glass P, bright enough to read on dark surfaces.
+    violet: {
+      accent: "#b9a3ff",
+      accentHover: "#c9b8ff",
+      accentSoft: "rgba(185,163,255,0.15)",
+      accentGlow: "rgba(185,163,255,0.22)",
+      accentDim: "rgba(185,163,255,0.07)",
     },
   },
 };
