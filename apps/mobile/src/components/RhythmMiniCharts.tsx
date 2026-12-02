@@ -64,6 +64,8 @@ const CARD_PAD = spacing.lg; // must match styles.card horizontal padding
 const Y_AXIS_W = 28;
 const Y_AXIS_GAP = spacing.xs;
 const CHART_H = 148;
+/** Placeholder bars for an empty card: one per hour, all the same height. */
+const GHOST_BARS = Array.from({ length: 24 }, (_, i) => i);
 
 type Metric = "weekday" | "hour";
 type Shape = "bars" | "line";
@@ -114,6 +116,9 @@ export function RhythmMiniCharts({ weekday, hour, cycleDays }: Props) {
 
   const series = metric === "weekday" ? weekday : hour;
   const hasSample = series.total >= MIN_SAMPLE;
+  // Before any series has enough to draw, the toggles switch between two empty
+  // states, so the card shows placeholder bars and one line instead.
+  const noRhythmYet = weekday.total < MIN_SAMPLE && hour.total < MIN_SAMPLE;
 
   const selectMetric = (key: Metric) => {
     if (key === metric) return;
@@ -126,6 +131,20 @@ export function RhythmMiniCharts({ weekday, hour, cycleDays }: Props) {
     haptic.selection();
     setShapeOverride(key);
   };
+
+  if (noRhythmYet) {
+    return (
+      <View style={styles.card}>
+        <View style={styles.ghostBars} importantForAccessibility="no-hide-descendants">
+          {GHOST_BARS.map((i) => (
+            <View key={i} style={styles.ghostBar} />
+          ))}
+        </View>
+        <Text style={styles.miniEmptyText}>A few more completions and this fills in.</Text>
+        {cycleDays != null ? <CycleRow cycleDays={cycleDays} /> : null}
+      </View>
+    );
+  }
 
   return (
     <View style={styles.card} onLayout={onLayout}>
@@ -154,15 +173,20 @@ export function RhythmMiniCharts({ weekday, hour, cycleDays }: Props) {
         <HourChart counts={hour.counts} shape={activeShape} width={plotW} />
       )}
 
-      <View style={styles.cycleRow}>
-        <Text style={styles.cycleLabel}>Median cycle time</Text>
-        <Text style={styles.cycleValue}>
-          {cycleDays != null ? formatCycle(cycleDays) : "—"}
-          <Text style={styles.cycleMeta}>
-            {cycleDays != null ? "  added → done" : "  not enough data"}
-          </Text>
-        </Text>
-      </View>
+      {cycleDays != null ? <CycleRow cycleDays={cycleDays} /> : null}
+    </View>
+  );
+}
+
+/** Hidden until there is a cycle to report; the chart's empty line already says why. */
+function CycleRow({ cycleDays }: { cycleDays: number }) {
+  return (
+    <View style={styles.cycleRow}>
+      <Text style={styles.cycleLabel}>Median cycle time</Text>
+      <Text style={styles.cycleValue}>
+        {formatCycle(cycleDays)}
+        <Text style={styles.cycleMeta}>  added → done</Text>
+      </Text>
     </View>
   );
 }
@@ -588,6 +612,20 @@ const styles = createThemedStyles({
   cycleMeta: {
     ...typography.bodyMd,
     color: colors.textMuted,
+  },
+  ghostBars: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 4,
+    height: 28,
+  },
+  ghostBar: {
+    flex: 1,
+    height: 14,
+    backgroundColor: chart.grid,
+    opacity: 0.5,
+    borderTopLeftRadius: radii.sm,
+    borderTopRightRadius: radii.sm,
   },
   miniEmpty: {
     height: CHART_H,
