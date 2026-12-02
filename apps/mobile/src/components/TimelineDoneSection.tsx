@@ -1,15 +1,16 @@
 /**
  * TimelineDoneSection — the "Done · N" fold at the bottom of Today on the Timeline.
  *
- * Completed tasks collect here as one quiet grouped list: a soft green check,
- * the title in the completed tone, and a second line with the time and goal,
- * so open work keeps the top of the day.
+ * Completed tasks collect here so open work keeps the top of the day. Given
+ * `renderTask`, each done task renders as the caller's own task card (the
+ * carousel passes its open-row card, checked), so the fold reads as the same
+ * cards further down. Without it, rows fall back to a quiet grouped list.
  * The fold starts expanded for a few rows and collapsed past that; the user's
  * own toggle wins after that. Tapping the check reopens the task, which sends
  * it back to the open list; tapping the row opens the editor.
  */
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import type { MobileTask } from "./TaskCard";
@@ -27,6 +28,8 @@ type TimelineDoneSectionProps = {
   onPress?: (task: MobileTask) => void;
   /** "card" sits inside a carousel day card; "list" spans the list layout. */
   variant?: "card" | "list";
+  /** Render each done task as this card instead of the built-in row. */
+  renderTask?: (task: MobileTask) => ReactNode;
 };
 
 export function TimelineDoneSection({
@@ -35,6 +38,7 @@ export function TimelineDoneSection({
   onReopen,
   onPress,
   variant = "card",
+  renderTask,
 }: TimelineDoneSectionProps) {
   const reducedMotion = useReducedMotion();
   const [expandedOverride, setExpandedOverride] = useState<boolean | null>(null);
@@ -56,7 +60,20 @@ export function TimelineDoneSection({
         <Chevron color={colors.textMuted} size={18} strokeWidth={1.8} />
       </Pressable>
 
-      {expanded ? (
+      {expanded && renderTask ? (
+        <View>
+          {tasks.map((task) => (
+            <Animated.View
+              key={String(task._id)}
+              entering={reducedMotion ? undefined : FadeIn.duration(220)}
+            >
+              {renderTask(task)}
+            </Animated.View>
+          ))}
+        </View>
+      ) : null}
+
+      {expanded && !renderTask ? (
         <View style={styles.list}>
           {tasks.map((task, index) => {
             const goalName = getGoalName?.(String(task._id));

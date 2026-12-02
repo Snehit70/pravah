@@ -133,6 +133,9 @@ type SlimTaskRowProps = {
   /** Keeps the checkbox in place but inert, e.g. while a snapshot is shown. */
   toggleDisabled?: boolean;
   onPress?: (task: MobileTask) => void;
+  /** A row in the Done fold: checked, but keeps the open card's pills, time
+   *  and title so the fold reads as the same cards, only further down. */
+  keepDetails?: boolean;
 };
 
 function SlimTaskRow({
@@ -142,16 +145,19 @@ function SlimTaskRow({
   onToggle,
   toggleDisabled = false,
   onPress,
+  keepDetails = false,
 }: SlimTaskRowProps) {
   const toggleOff = toggleDisabled || !onToggle;
+  // Only the checkbox shows "done" in the fold; everything else stays as is.
+  const hideDetails = completed && !keepDetails;
   const { prefs } = useUserPreferences();
   const reducedMotion = useReducedMotion();
   const compactDensity = prefs.density === "compact";
   const priority = task.priority ? priorityPillFor(task.priority) : null;
-  const timeLabel = task.time && !completed ? formatTime12h(task.time) : null;
+  const timeLabel = task.time && !hideDetails ? formatTime12h(task.time) : null;
   const goalPill = goalName ? goalPillFor(goalName) : null;
-  const showPriority = Boolean(priority) && !completed;
-  const hasMetaRow = Boolean(goalPill && !completed) || Boolean(timeLabel);
+  const showPriority = Boolean(priority) && !hideDetails;
+  const hasMetaRow = Boolean(goalPill && !hideDetails) || Boolean(timeLabel);
 
   // Body cross-fades to its done style in place when held-complete lands.
   const bodyOpacity = useSharedValue(1);
@@ -168,7 +174,7 @@ function SlimTaskRow({
     );
   }, [bodyOpacity, completed, reducedMotion]);
   const bodyAnimStyle = useAnimatedStyle(() => ({ opacity: bodyOpacity.value }));
-  const hasDescription = Boolean(task.description) && !completed;
+  const hasDescription = Boolean(task.description) && !hideDetails;
   // Always rendered so the row keeps the same width whether or not actions are
   // wired yet; the skeleton reserves this slot too.
   const checkbox = (
@@ -217,7 +223,7 @@ function SlimTaskRow({
       <Animated.View style={[styles.rowBody, bodyAnimStyle]}>
         <View style={styles.titleLine}>
           <Text
-            style={[styles.rowTitle, completed && styles.rowTitleDone]}
+            style={[styles.rowTitle, hideDetails && styles.rowTitleDone]}
             numberOfLines={hasDescription ? 1 : 2}
             ellipsizeMode="tail"
           >
@@ -239,7 +245,7 @@ function SlimTaskRow({
         ) : null}
         {hasMetaRow ? (
           <View style={styles.rowMeta}>
-            {goalName && goalPill && !completed ? (
+            {goalName && goalPill && !hideDetails ? (
               <View style={[styles.goalPill, goalPill.container]}>
                 <Text
                   style={[styles.goalPillText, { color: goalPill.textColor }]}
@@ -450,9 +456,17 @@ function DayCardView({
           <TimelineDoneSection
             key={dateKey}
             tasks={doneTasks}
-            getGoalName={getGoalName}
-            onReopen={onToggle && !toggleDisabled ? (task) => onToggle(task, true) : undefined}
-            onPress={onEditTask}
+            renderTask={(task) => (
+              <SlimTaskRow
+                task={task}
+                completed
+                keepDetails
+                goalName={getGoalName?.(String(task._id))}
+                onToggle={onToggle}
+                toggleDisabled={toggleDisabled}
+                onPress={onEditTask}
+              />
+            )}
           />
         }
         renderItem={({ item }) => (
