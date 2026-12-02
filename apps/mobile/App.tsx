@@ -775,6 +775,10 @@ function MobileApp() {
         cloudTaskId,
         result.active.map((active) => active.taskImageId),
       );
+      // The move queue forgets the image once this returns, so the manifest
+      // must hold it first: a restart then finishes the upload.
+      // A failed save must not fail the move: the Task already holds the image.
+      await taskImageCoordinator.saveManifest().catch(() => undefined);
       void taskImageCoordinator.beginUploadAfterSave([uploadId]);
       return "added";
     },
