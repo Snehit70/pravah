@@ -210,6 +210,10 @@ As built (slice 14, mobile):
 - Images moved after cutover stage outside the Add Task draft (`prepareBackground`), so an open draft can neither discard nor claim them.
 - Sign-out, leaving from the access screen and the cutover clear the Goals and goal-link caches (`forgetGoalCaches`). Otherwise the next workspace imported the old one's Goals, or read links that named local Task ids.
 - `automation.markCredentialUsed` checks cloud access like `resolveAutomationCredential`.
+- A session must belong to the account on the request. A check or "Start sync" that finds another account's session ends it and treats the request as signed out. Checks run one at a time, so the foreground check that follows Google sign-in waits for "Check now".
+- When the upload is turned away because approval was withdrawn, the request goes back to pending and is checked again.
+- A moved image is in the manifest before the move queue forgets it, so a restart finishes the upload.
+- "Use without an account" clears the Goals caches too: an expired cloud session never signs out, which is where they were cleared. Sign-out clears them after the session ends, so a live query cannot write them back.
 - Owner runbook, before the flip in §7: raise `minimumRuntime` to the runtime that carries this slice with the "Mobile minimum runtime" workflow (`.github/workflows/mobile-minimum-runtime.yml`), so older installs update instead of meeting a gated server.
 
 ## Feature Matrix (local mode)
