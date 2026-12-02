@@ -433,6 +433,43 @@ describe("Task-image mobile coordinator", () => {
     expect(coordinator.serialize().uploads).toHaveLength(1);
   });
 
+  it("keeps a background image out of the draft until its Task claims it", async () => {
+    const dependencies = createDependencies();
+    let nextId = 0;
+    dependencies.createUploadId = vi.fn(() => `upload-${++nextId}`);
+    const coordinator = createTaskImageCoordinator(dependencies);
+    await coordinator.select("photos", 1);
+
+    const moved = await coordinator.prepareBackground({ kind: "photos", uri: "file:///moved.jpg", previewUri: "file:///moved.jpg" });
+
+    expect(moved).toBe("upload-2");
+    expect(coordinator.getViewStates().map((image) => image.uploadId)).toEqual(["upload-1"]);
+    expect(coordinator.serialize().uploads.map((upload) => upload.uploadId)).toEqual(["upload-1"]);
+    // Neither a draft save nor closing the draft touches it.
+    coordinator.discard();
+    void coordinator.beginUploadAfterSave();
+    expect(dependencies.issueGrant).not.toHaveBeenCalled();
+
+    coordinator.associateUploadsWithTask("task_1", [moved]);
+    expect(coordinator.serialize().uploads.map((upload) => upload.uploadId)).toEqual(["upload-2"]);
+    await coordinator.beginUploadAfterSave([moved]);
+    expect(dependencies.issueGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a background image that cannot be prepared", async () => {
+    const dependencies = createDependencies();
+    dependencies.stage = vi.fn(async () => {
+      throw new Error("stage failed");
+    });
+    const coordinator = createTaskImageCoordinator(dependencies);
+
+    await expect(
+      coordinator.prepareBackground({ kind: "photos", uri: "file:///moved.jpg", previewUri: "file:///moved.jpg" }),
+    ).rejects.toThrow("stage failed");
+    expect(coordinator.serialize().uploads).toEqual([]);
+    expect(coordinator.getLastError()).toBeUndefined();
+  });
+
   it("persists a redacted owner-scoped manifest without private source or provider data", async () => {
     const dependencies = createDependencies();
     const saved: Array<[string, unknown]> = [];
