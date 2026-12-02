@@ -4,6 +4,9 @@ import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
 
 type AuthCtx = QueryCtx | MutationCtx | ActionCtx;
 
+// Convex has no Node types. `env` is optional: the phone may lack it.
+declare const process: { env?: Record<string, string | undefined> };
+
 /** The error data an unapproved owner gets. A `ConvexError` keeps its data
  *  in production, where error messages are redacted. */
 export const CLOUD_ACCESS_REQUIRED = "cloud_access_required";
