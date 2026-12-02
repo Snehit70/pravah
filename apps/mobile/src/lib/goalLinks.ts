@@ -128,4 +128,9 @@ export const goalLinksStore = {
     hydratingPromise = null;
     emit();
   },
+  /** Drops the stored copy too, so the next workspace starts without it. */
+  async forget(): Promise<void> {
+    await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
+    goalLinksStore.reset();
+  },
 };

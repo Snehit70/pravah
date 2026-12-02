@@ -80,6 +80,7 @@ import {
 import { shareDiagnosticsBundle } from "./src/lib/diagnosticsExport";
 import { useGoalLinks, useGoals } from "./src/hooks/useGoals";
 import { useConvexGoalsSync } from "./src/hooks/useConvexGoalsSync";
+import { forgetGoalCaches } from "./src/lib/goalsStorage";
 import { useGoalMutations } from "./src/hooks/useGoalMutations";
 
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -840,6 +841,7 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     await clearSnapshot();
     await clearHomeWidgets();
+    await forgetGoalCaches();
     await googleSignOut();
     // Back to the sign-in screen, which offers both ways in again.
     await setWorkspaceMode(null);
@@ -928,13 +930,14 @@ function MobileApp() {
         heldImages,
       });
 
-      // The switch. Reminders, the snapshot and widgets name local task ids;
-      // the cloud workspace rebuilds them. The SQLite file stays on the phone
-      // as a rollback copy until a later release removes it.
+      // The switch. Reminders, the snapshot, widgets and the goal caches name
+      // local task ids; the cloud workspace rebuilds them. The SQLite file
+      // stays on the phone as a rollback copy until a later release removes it.
       const { cancelAllRemindersAsync } = await import("./src/lib/syncReminders");
       await cancelAllRemindersAsync().catch(() => undefined);
       await clearSnapshot();
       await clearHomeWidgets();
+      await forgetGoalCaches();
       await completeSyncRequest();
       await setWorkspaceMode("cloud");
       await closeLocalWorkspace();
