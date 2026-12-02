@@ -44,9 +44,11 @@ export type SyncRequestCloud = {
 };
 
 export type SyncRequestDeps = {
-  /** Signs in to Pravah with Google. Returns the account's email, or null
-   *  when the user backs out. Throws when sign-in fails. */
-  signIn(): Promise<string | null>;
+  /** Signs in to Pravah with Google. Uses `account` without asking when the
+   *  phone is signed in to it, so local Gmail and Calendar stay connected;
+   *  otherwise shows the account picker. Returns the account's email, or
+   *  null when the user backs out. Throws when sign-in fails. */
+  signIn(account?: string): Promise<string | null>;
   /** The server for the signed-in account; null when no token is available
    *  (offline, or the session ended). */
   cloud(): Promise<SyncRequestCloud | null>;
@@ -116,12 +118,16 @@ function fromAnswer(email: string, answer: AccessAnswer, now: number, checks: nu
 }
 
 /**
- * Signs in and asks for sync. Returns the new request, or null when the user
- * backed out of Google sign-in. Throws when sign-in or the request fails;
- * a failed request leaves no session behind.
+ * Signs in and asks for sync, with `account` (the Google account linked on
+ * this phone) when there is one. Returns the new request, or null when the
+ * user backed out of Google sign-in. Throws when sign-in or the request
+ * fails; a failed request leaves no session behind.
  */
-export async function requestSync(deps: SyncRequestDeps): Promise<SyncRequest | null> {
-  const email = await deps.signIn();
+export async function requestSync(
+  deps: SyncRequestDeps,
+  options: { account?: string } = {},
+): Promise<SyncRequest | null> {
+  const email = await deps.signIn(options.account);
   if (!email) return null;
   try {
     const cloud = await deps.cloud();

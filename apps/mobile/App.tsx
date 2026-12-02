@@ -41,7 +41,9 @@ import {
   useWorkspaceMode,
   type WorkspaceMode,
 } from "./src/lib/workspaceMode";
-import { isCloudAccessBlocked, isCloudAccessRequired } from "./src/lib/cloudAccess";
+import { isCloudAccessRequired } from "./src/lib/cloudAccess";
+import { cloudAccessHintReady } from "./src/lib/cloudAccessHint";
+import { CloudAccessGate } from "./src/components/CloudAccessGate";
 import { useConfirm } from "./src/hooks/useConfirm";
 import {
   cancelSyncRequest,
@@ -167,12 +169,8 @@ import {
   resolveTaskImageBytes,
   retainLocalTaskImages,
 } from "./src/lib/taskImageLibrary";
-import {
-  AlertCircleIcon,
-  CloseIcon,
-  InfoCircleIcon,
-  SyncLoopIcon,
-} from "./src/components/UiIcons";
+import { SyncLoopIcon } from "./src/components/UiIcons";
+import { AppToast } from "./src/components/AppToast";
 import AppSettingsIcon from "./src/assets/icons/app-settings.svg";
 import KairoMarkIcon from "./src/assets/icons/settings-kairo.svg";
 
@@ -843,53 +841,6 @@ function MobileApp() {
     // Back to the sign-in screen, which offers both ways in again.
     await setWorkspaceMode(null);
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
-
-  // Cloud access. Ungated on the server, so an account the server turns away
-  // can still read its state here. Unknown reads as allowed: a cloud user's
-  // startup never waits on it.
-  const accessState = useStoreQuery(
-    api.users.getAccessState,
-    session?.kind === "cloud" && cloudFeatures && isAuthStorageReady ? {} : "skip"
-  );
-  const cloudAccessBlocked = isCloudAccessBlocked(accessState);
-  const requestCloudAccessMutation = useStoreMutation(api.users.requestCloudAccess);
-  const [isAskingForAccess, setIsAskingForAccess] = useState(false);
-  const handleAskForAccess = useCallback(async () => {
-    setIsAskingForAccess(true);
-    try {
-      await requestCloudAccessMutation({});
-      mobileLogger.info("cloud_access_requested", { from: "cloud_gate" });
-    } catch (error) {
-      mobileLogger.warn("cloud_access_request_failed", { errorType: classifyError(error) });
-      showToast({ kind: "error", message: "That didn't go through. Try again." });
-    } finally {
-      setIsAskingForAccess(false);
-    }
-  }, [requestCloudAccessMutation, showToast]);
-  const handleUseOnPhoneInstead = useCallback(async () => {
-    const accepted = await confirm({
-      title: "Use Pravah on this phone?",
-      message:
-        "This signs you out. Tasks and Goals stay only on this phone. You can ask to sync later from Settings → Account.",
-      confirmLabel: "Use on this phone",
-    });
-    if (!accepted) return;
-    mobileLogger.info("workspace_mode_chosen", { mode: "local", from: "cloud_gate" });
-    await handleSignOut();
-    await setWorkspaceMode("local");
-  }, [confirm, handleSignOut]);
-  // Approval arrives live. A first sign-in whose bootstrap the server turned
-  // away runs it again.
-  const wasAccessBlockedRef = useRef(false);
-  useEffect(() => {
-    if (cloudAccessBlocked) {
-      wasAccessBlockedRef.current = true;
-      return;
-    }
-    if (!wasAccessBlockedRef.current) return;
-    wasAccessBlockedRef.current = false;
-    if (bootstrapError) retryBootstrap();
-  }, [bootstrapError, cloudAccessBlocked, retryBootstrap]);
 
   const handleWipeLocalData = useCallback(async () => {
     if (session?.kind !== "cloud") {
@@ -1657,31 +1608,6 @@ function MobileApp() {
     );
   }
 
-  if (session?.kind === "cloud" && cloudAccessBlocked) {
-    const requested = accessState?.state === "pending";
-    return (
-      <BootScreen
-        title={requested ? "Access pending" : "Cloud access needed"}
-        detail={
-          requested
-            ? "Your request is in. Pravah opens your workspace as soon as it is approved."
-            : "Pravah's cloud is invite-only for now. Ask for access, or keep your tasks on this phone without an account."
-        }
-        actionLabel={requested ? "Use on this phone instead" : isAskingForAccess ? "Asking…" : "Ask for access"}
-        onActionPress={
-          requested
-            ? () => void handleUseOnPhoneInstead()
-            : () => {
-                if (!isAskingForAccess) void handleAskForAccess();
-              }
-        }
-        secondaryActionLabel={requested ? "Sign out" : "Use on this phone instead"}
-        onSecondaryActionPress={requested ? () => void handleSignOut() : () => void handleUseOnPhoneInstead()}
-        footnote={null}
-      />
-    );
-  }
-
   if (!session && !shouldRenderOptimisticShell) {
     return (
       <MobileAuthScreen
@@ -1811,53 +1737,11 @@ function MobileApp() {
 
       {/* Toast — floats over the content just under the header, so showing it
           never pushes the list down. */}
-      {toast ? (
-        <Animated.View
-          entering={reducedMotion ? undefined : FadeIn.duration(200)}
-          accessibilityLiveRegion={toast.kind === "error" ? "assertive" : "polite"}
-          style={[
-            styles.toastWrap,
-            { top: isGoalDetailOpen ? spacing.sm : headerHeight + spacing.xs },
-          ]}
-        >
-          <View
-            style={[
-              styles.toastCard,
-              toast.kind === "error" ? styles.toastError : styles.toastInfo,
-            ]}
-          >
-            {toast.kind === "error" ? (
-              <AlertCircleIcon color={colors.error} size={18} />
-            ) : (
-              <InfoCircleIcon color={colors.accent} size={18} />
-            )}
-            <Text style={styles.toastText}>{toast.message}</Text>
-            {toast.action ? (
-              <Pressable
-                onPress={() => {
-                  dismissToast();
-                  toast.action?.run();
-                }}
-                hitSlop={12}
-                accessibilityRole="button"
-                accessibilityLabel={toast.action.label}
-                style={({ pressed }) => [styles.toastAction, pressed && { opacity: 0.6 }]}
-              >
-                <Text style={styles.toastActionText}>{toast.action.label}</Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={dismissToast}
-              hitSlop={14}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss notification"
-              style={({ pressed }) => [styles.toastDismiss, pressed && { opacity: 0.6 }]}
-            >
-              <CloseIcon color={colors.textMuted} size={18} strokeWidth={1.9} />
-            </Pressable>
-          </View>
-        </Animated.View>
-      ) : null}
+      <AppToast
+        toast={toast}
+        onDismiss={dismissToast}
+        top={isGoalDetailOpen ? spacing.sm : headerHeight + spacing.xs}
+      />
 
       {/* Retry banner — same left-rule pattern, tap target marked by a mono
           action word in copper rather than button chrome. */}
@@ -2250,6 +2134,8 @@ function MobileApp() {
         onWipeLocalData={handleWipeLocalData}
         onStartSync={() => void handleStartSync()}
         showToast={showToast}
+        toast={isSettingsModalOpen ? toast : null}
+        onDismissToast={dismissToast}
       />
       <Modal visible={syncUpload !== null} animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
         <BootScreen
@@ -2334,7 +2220,8 @@ function LaunchGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    authStorageReady.finally(() => {
+    // The access hint loads alongside the auth cache, so it adds no wait.
+    Promise.all([authStorageReady, cloudAccessHintReady]).finally(() => {
       if (mounted) {
         mobileLogger.info("auth_storage_ready");
         setStorageReady(true);
@@ -2457,7 +2344,13 @@ function WorkspaceModeGate() {
         <CloudSessionSource>
           <RootErrorBoundary>
             <ConfirmProvider>
-              <MobileApp />
+              {/* Outside the workspace's own boundary, so an account the
+                  server turns away gets the access screen, not the error. */}
+              <CloudAccessGate>
+                <RootErrorBoundary>
+                  <MobileApp />
+                </RootErrorBoundary>
+              </CloudAccessGate>
             </ConfirmProvider>
           </RootErrorBoundary>
         </CloudSessionSource>
@@ -2629,55 +2522,6 @@ const styles = createThemedStyles({
     backgroundColor: colors.bgSurface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
-  },
-  // Toast — absolutely positioned under the header; floats over content.
-  toastWrap: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    zIndex: 20,
-    elevation: 20,
-    marginHorizontal: spacing.lg,
-  },
-  toastCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radii.md,
-    borderCurve: "continuous",
-    backgroundColor: colors.bgFloating,
-  },
-  toastError: {
-    borderColor: colors.error,
-  },
-  toastInfo: {
-    borderColor: colors.border,
-  },
-  toastText: {
-    flex: 1,
-    color: colors.textPrimary,
-    ...typography.bodyMd,
-  },
-  toastAction: {
-    minHeight: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: spacing.sm,
-  },
-  toastActionText: {
-    ...typography.micro,
-    color: colors.accent,
-    fontWeight: "600",
-  },
-  toastDismiss: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: -spacing.sm,
   },
 
   // Retry and sync surfaces share the same quiet tonal status language.

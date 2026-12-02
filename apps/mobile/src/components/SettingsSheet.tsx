@@ -22,6 +22,8 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
+import { AppToast } from "./AppToast";
+import type { ToastState } from "../hooks/useWorkspaceState";
 import { useStoreMutation, useStoreQuery } from "../store";
 import { useCloudFeatures } from "../lib/workspaceMode";
 import { cancelSyncRequest, checkSyncRequest, requestSync, useSyncRequest } from "../lib/syncRequest";
@@ -174,7 +176,14 @@ type SettingsSheetProps = {
   /** Uploads an approved local workspace and moves the app to the cloud. */
   onStartSync: () => void;
   showToast: (next: { kind: "error" | "info"; message: string }) => void;
+  /** The app's toast. Settings shows it itself: as a full-screen modal it
+   *  would cover the workspace's copy. */
+  toast: ToastState | null;
+  onDismissToast: () => void;
 };
+
+/** The header row's height (its back and close buttons). */
+const SETTINGS_HEADER_ROW_HEIGHT = 40;
 
 const REMINDER_LEAD_TIME_OPTIONS = [5, 15, 30, 60] as const;
 const LEAD_TIME_SEGMENTS = REMINDER_LEAD_TIME_OPTIONS.map((minutes) => ({
@@ -2334,13 +2343,13 @@ function LocalAccountSection({
       const accepted = await confirm({
         title: "Request sync?",
         message: linkedGoogleEmail
-          ? `Sign in with Google to ask for sync. Use ${linkedGoogleEmail} to keep Gmail and Calendar connected; another account means reconnecting them. Everything stays on this phone until the request is approved.`
+          ? `Pravah asks with ${linkedGoogleEmail}, the account Gmail and Calendar use here. To ask with another account, unlink this one in Settings → Sync → Google accounts first. Everything stays on this phone until the request is approved.`
           : "Sign in with Google to ask for sync. Everything stays on this phone until the request is approved.",
-        confirmLabel: "Sign in",
+        confirmLabel: linkedGoogleEmail ? "Request sync" : "Sign in",
       });
       if (!accepted) return;
       const { syncRequestDeps } = await import("../lib/syncRequestCloud");
-      const next = await requestSync(syncRequestDeps);
+      const next = await requestSync(syncRequestDeps, { account: linkedGoogleEmail ?? undefined });
       if (next) haptic.success();
     });
 
@@ -2683,6 +2692,8 @@ export function SettingsSheet({
   onWipeLocalData,
   onStartSync,
   showToast,
+  toast,
+  onDismissToast,
 }: SettingsSheetProps) {
   const insets = useSafeAreaInsets();
   const bottomInset = useKeyboardInset(insets.bottom);
@@ -3390,6 +3401,11 @@ export function SettingsSheet({
             </Animated.View>
           </ScrollViewWithScrollbar>
         </View>
+        <AppToast
+          toast={toast}
+          onDismiss={onDismissToast}
+          top={insets.top + spacing.sm + SETTINGS_HEADER_ROW_HEIGHT + spacing.sm + spacing.xs}
+        />
       </View>
       </GestureHandlerRootView>
     </Modal>
@@ -3414,8 +3430,8 @@ const styles = createThemedStyles({
     gap: spacing.md,
   },
   headerAction: {
-    width: 40,
-    height: 40,
+    width: SETTINGS_HEADER_ROW_HEIGHT,
+    height: SETTINGS_HEADER_ROW_HEIGHT,
     alignItems: "flex-start",
     justifyContent: "center",
   },

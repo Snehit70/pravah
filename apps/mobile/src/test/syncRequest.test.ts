@@ -38,11 +38,13 @@ function fakeDeps(options: { email?: string | null; answer?: Answer } = {}) {
     failNext: false,
     signedIn: false,
     signOuts: 0,
+    signInAccounts: [] as (string | undefined)[],
     calls: 0,
     beforeAnswer: null as null | (() => Promise<void>),
   };
   const deps: SyncRequestDeps = {
-    async signIn() {
+    async signIn(account) {
+      fake.signInAccounts.push(account);
       if (!fake.email) return null;
       fake.signedIn = true;
       return fake.email;
@@ -95,6 +97,13 @@ describe("sync request", () => {
 
     resetSyncRequestForTests();
     expect(await loadSyncRequest()).toEqual(request);
+  });
+
+  it("asks with the Google account linked on this phone", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps, { account: "me@example.com" });
+    await requestSync(deps);
+    expect(fake.signInAccounts).toEqual(["me@example.com", undefined]);
   });
 
   it("signs out and saves nothing when the request fails", async () => {
