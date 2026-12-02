@@ -51,6 +51,7 @@ import {
   completeSyncRequest,
   loadSyncRequest,
   resetSyncRequest,
+  sameAccount,
 } from "./src/lib/syncRequest";
 import type { UploadProgress } from "./src/lib/syncUpload";
 import { api } from "../../convex/_generated/api";
@@ -195,6 +196,9 @@ const taskImageManifestStore = {
 };
 
 // ── Helpers ────────────────────────────────────────────────────────────
+
+/** A Start sync failure the user can act on; its message is the toast. */
+class StartSyncError extends Error {}
 
 function normalizeDeadlineInput(raw: string): { value?: string; error?: string } {
   const trimmed = raw.trim();
@@ -880,22 +884,33 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     setSyncUpload({ done: 0, total: 0 });
     try {
-      const [{ authedCloudClient, syncRequestDeps }, { exportLocalWorkspaceRef }, { uploadWorkspace }] =
+      const [{ cloudSession, syncRequestDeps }, { exportLocalWorkspaceRef }, { uploadWorkspace }] =
         await Promise.all([
           import("./src/lib/syncRequestCloud"),
           import("./src/store/local/localUploadOverrides"),
           import("./src/lib/syncUpload"),
         ]);
-      let client = await authedCloudClient();
-      if (!client) {
-        // The session from the request ended. Sign in again to continue.
+      const request = await loadSyncRequest();
+      if (request.status !== "approved") throw new StartSyncError("The sync request is no longer open.");
+      let session = await cloudSession();
+      if (session.kind === "signedOut") {
+        // The session from the request ended. Sign in again, with the
+        // account that asked: a different one could be unapproved, or hold
+        // someone else's workspace.
         setSyncUpload(null);
-        if (!(await syncRequestDeps.signIn())) return;
+        const email = await syncRequestDeps.signIn(request.email);
+        if (!email) return;
+        if (!sameAccount(email, request.email)) {
+          await syncRequestDeps.signOut().catch(() => undefined);
+          throw new StartSyncError(`Sign in with ${request.email}, the account that asked for sync.`);
+        }
         setSyncUpload({ done: 0, total: 0 });
-        client = await authedCloudClient();
-        if (!client) throw new Error("Could not reach Pravah. Try again.");
+        session = await cloudSession();
       }
-      const cloud = client;
+      if (session.kind !== "ready") {
+        throw new StartSyncError("Could not reach Pravah. Check your connection and try again.");
+      }
+      const cloud = session.client;
       const { runtime } = await openLocalWorkspace();
       const workspace = await runtime.query(exportLocalWorkspaceRef, {});
       const cloudIds = await uploadWorkspace(
@@ -931,7 +946,9 @@ function MobileApp() {
         kind: "error",
         message: notApproved
           ? "This account is not approved for sync."
-          : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
+          : error instanceof StartSyncError
+            ? error.message
+            : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
       });
     }
   }, [clearSnapshot, confirm, setIsSettingsModalOpen, showToast]);

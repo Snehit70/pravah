@@ -23,6 +23,9 @@ export type SyncRequest =
       nextCheckAt: number;
       /** Checks that came back still pending; sets the backoff. */
       checks: number;
+      /** The session from the request ended, so a check needs the user to
+       *  sign in again. */
+      signedOut?: boolean;
     };
 
 export const SYNC_REQUEST_KEY = "pravah_sync_request_v1";
@@ -49,9 +52,9 @@ export type SyncRequestDeps = {
    *  otherwise shows the account picker. Returns the account's email, or
    *  null when the user backs out. Throws when sign-in fails. */
   signIn(account?: string): Promise<string | null>;
-  /** The server for the signed-in account; null when no token is available
-   *  (offline, or the session ended). */
-  cloud(): Promise<SyncRequestCloud | null>;
+  /** The server for the signed-in account. "signedOut" when there is no
+   *  session (it ended or expired); null when Pravah cannot be reached. */
+  cloud(): Promise<SyncRequestCloud | "signedOut" | null>;
   /** Ends the Pravah session. Leaves the phone's Google sign-in alone, so
    *  local Gmail and Calendar keep working. */
   signOut(): Promise<void>;
@@ -80,6 +83,7 @@ function parse(value: string | null): SyncRequest {
         requestedAt: typeof parsed.requestedAt === "number" ? parsed.requestedAt : null,
         nextCheckAt: typeof parsed.nextCheckAt === "number" ? parsed.nextCheckAt : 0,
         checks: typeof parsed.checks === "number" ? parsed.checks : 0,
+        ...(parsed.signedOut === true ? { signedOut: true } : {}),
       };
     }
   } catch {
@@ -131,7 +135,7 @@ export async function requestSync(
   if (!email) return null;
   try {
     const cloud = await deps.cloud();
-    if (!cloud) throw new Error("Could not reach Pravah. Try again.");
+    if (!cloud || cloud === "signedOut") throw new Error("Could not reach Pravah. Try again.");
     const request = fromAnswer(email, await cloud.requestAccess(), deps.now(), 0);
     await save(request);
     return request;
@@ -141,10 +145,17 @@ export async function requestSync(
   }
 }
 
+/** The account that asked must be the one that checks or syncs. */
+export function sameAccount(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 /**
  * Asks the server whether a pending request was approved. Skips the call
  * until the backoff allows it, unless `force` (the user tapped "Check now").
- * A failed call counts as an unanswered check.
+ * A failed call counts as an unanswered check. When the session has ended,
+ * a forced check signs in again with the account that asked; an automatic
+ * one marks the request `signedOut`.
  */
 export async function checkSyncRequest(deps: SyncRequestDeps, options: { force?: boolean } = {}): Promise<SyncRequest> {
   const current = await loadSyncRequest();
@@ -152,18 +163,44 @@ export async function checkSyncRequest(deps: SyncRequestDeps, options: { force?:
   const now = deps.now();
   if (!options.force && now < current.nextCheckAt) return current;
   const checks = current.checks + 1;
+  const reach = () => deps.cloud().catch(() => null);
+  let cloud = await reach();
+  if (cloud === "signedOut" && options.force) {
+    const email = await deps.signIn(current.email);
+    if (!email) {
+      // The user backed out; the request still needs a sign-in.
+      const latest = state.loaded ? state.request : current;
+      if (latest.status !== "pending") return latest;
+      const next: SyncRequest = { ...latest, signedOut: true };
+      await save(next);
+      return next;
+    }
+    if (!sameAccount(email, current.email)) {
+      await deps.signOut().catch(() => undefined);
+      throw new Error(`Sign in with ${current.email}, the account that asked.`);
+    }
+    cloud = await reach();
+  }
   let answer: AccessAnswer | null = null;
-  try {
-    answer = await (await deps.cloud())?.accessState() ?? null;
-  } catch {
-    answer = null;
+  if (cloud && cloud !== "signedOut") {
+    try {
+      answer = await cloud.accessState();
+    } catch {
+      answer = null;
+    }
   }
   // The user may have cancelled while the call was in flight.
   const latest = state.loaded ? state.request : current;
   if (latest.status !== "pending") return latest;
-  const next = answer
+  const next: SyncRequest = answer
     ? fromAnswer(current.email, answer, now, checks)
-    : { ...current, nextCheckAt: now + checkDelay(checks), checks };
+    : {
+        ...current,
+        nextCheckAt: now + checkDelay(checks),
+        checks,
+        // Unreachable says nothing about the session; keep what was known.
+        signedOut: cloud === "signedOut" ? true : cloud ? undefined : current.signedOut,
+      };
   if (next.status === "none") await deps.signOut().catch(() => undefined);
   await save(next);
   return next;

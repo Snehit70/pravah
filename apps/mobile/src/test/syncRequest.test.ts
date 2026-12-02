@@ -50,7 +50,8 @@ function fakeDeps(options: { email?: string | null; answer?: Answer } = {}) {
       return fake.email;
     },
     async cloud() {
-      if (!fake.online || !fake.signedIn) return null;
+      if (!fake.online) return null;
+      if (!fake.signedIn) return "signedOut";
       const reply = async () => {
         fake.calls += 1;
         await fake.beforeAnswer?.();
@@ -152,6 +153,52 @@ describe("sync request", () => {
     expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 1 });
     fake.online = false;
     expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 2 });
+  });
+
+  it("marks the request signed out when an automatic check finds no session", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false; // the session expired
+    fake.now += checkDelay(0);
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "pending", checks: 1, signedOut: true });
+    // No sign-in without the user asking.
+    expect(fake.signInAccounts).toHaveLength(1);
+
+    // Offline says nothing about the session.
+    fake.online = false;
+    fake.now += checkDelay(1);
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "pending", checks: 2, signedOut: true });
+  });
+
+  it("signs in again with the account that asked when the user checks", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.answer = { state: "approved", requestedAt: 900_000 };
+    const result = await checkSyncRequest(deps, { force: true });
+    expect(result).toMatchObject({ status: "approved", email: "me@example.com" });
+    expect(result).not.toHaveProperty("signedOut");
+    expect(fake.signInAccounts).toEqual([undefined, "me@example.com"]);
+  });
+
+  it("refuses a different account when signing in again", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.email = "other@example.com";
+    const calls = fake.calls;
+    await expect(checkSyncRequest(deps, { force: true })).rejects.toThrow("Sign in with me@example.com");
+    expect(fake.signedIn).toBe(false);
+    expect(fake.calls).toBe(calls);
+    expect(await loadSyncRequest()).toMatchObject({ status: "pending", email: "me@example.com" });
+  });
+
+  it("stays signed out when the user backs out of signing in again", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.email = null;
+    expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 0, signedOut: true });
   });
 
   it("forgets the request and signs out when the server has none", async () => {

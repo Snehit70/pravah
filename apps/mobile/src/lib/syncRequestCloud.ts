@@ -4,20 +4,35 @@ import { api } from "../../../../convex/_generated/api";
 import { authClient, authStorageReady } from "./auth-client";
 import type { SyncRequestDeps } from "./syncRequest";
 
+export type CloudSession =
+  | { kind: "ready"; client: ConvexHttpClient }
+  /** No session: it ended or expired. Signing in again fixes it. */
+  | { kind: "signedOut" }
+  /** Offline, or Pravah did not answer. Says nothing about the session. */
+  | { kind: "unreachable" };
+
 /**
  * Cloud calls from a local workspace. Local mode mounts no Convex provider,
  * so these use a one-off HTTP client with the signed-in account's token.
  */
-export async function authedCloudClient(): Promise<ConvexHttpClient | null> {
+export async function cloudSession(): Promise<CloudSession> {
   const convexUrl = process.env.EXPO_PUBLIC_CONVEX_URL;
-  if (!convexUrl) return null;
+  if (!convexUrl) return { kind: "unreachable" };
   await authStorageReady;
-  const { data } = await authClient.convex.token({ fetchOptions: { throw: false } });
-  const token = data?.token;
-  if (!token) return null;
-  const client = new ConvexHttpClient(convexUrl);
-  client.setAuth(token);
-  return client;
+  // A network failure throws.
+  const result = await authClient.convex.token({ fetchOptions: { throw: false } }).catch(() => null);
+  if (!result) return { kind: "unreachable" };
+  const token = result.data?.token;
+  if (token) {
+    const client = new ConvexHttpClient(convexUrl);
+    client.setAuth(token);
+    return { kind: "ready", client };
+  }
+  // The token route answers 401 without a session. Any other failure
+  // (no response, a server error) leaves the session unknown.
+  if (!result.error) return { kind: "signedOut" };
+  const { status } = result.error;
+  return status === 401 || status === 403 ? { kind: "signedOut" } : { kind: "unreachable" };
 }
 
 /** The phone's Google sign-in when it is `email`, with a fresh ID token.
@@ -56,8 +71,9 @@ export const syncRequestDeps: SyncRequestDeps = {
     return user.user.email;
   },
   async cloud() {
-    const client = await authedCloudClient();
-    if (!client) return null;
+    const session = await cloudSession();
+    if (session.kind !== "ready") return session.kind === "signedOut" ? "signedOut" : null;
+    const { client } = session;
     return {
       requestAccess: () => client.mutation(api.users.requestCloudAccess, {}),
       accessState: () => client.query(api.users.getAccessState, {}),
