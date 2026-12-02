@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Animated as LegacyAnimated,
+  Easing as LegacyEasing,
   Appearance,
   AppState,
   BackHandler,
@@ -2296,7 +2297,8 @@ function LaunchGate({ children }: { children: ReactNode }) {
     handoffOpacity.setValue(1);
     const animation = LegacyAnimated.timing(handoffOpacity, {
       toValue: 0,
-      duration: 220,
+      duration: 520,
+      easing: LegacyEasing.out(LegacyEasing.cubic),
       useNativeDriver: true,
     });
     animation.start(({ finished }) => {
@@ -2305,17 +2307,29 @@ function LaunchGate({ children }: { children: ReactNode }) {
     return () => animation.stop();
   }, [handoffOpacity, launchReady, reducedMotion]);
 
-  if (!launchReady) return <BootScreen />;
-
+  // One boot screen stays mounted from launch through the hand-off, so its
+  // light keeps sweeping while it dissolves over the app instead of a second
+  // copy fading in on top.
+  const showBoot = !launchReady || (!reducedMotion && showHandoffOverlay);
   return (
     <View style={launchStyles.container}>
-      <Animated.View entering={FadeIn.duration(reducedMotion ? 0 : 180)} style={launchStyles.content}>
-        {children}
-      </Animated.View>
-      {!reducedMotion && showHandoffOverlay ? (
+      {launchReady ? (
+        <Animated.View entering={FadeIn.duration(reducedMotion ? 0 : 180)} style={launchStyles.content}>
+          {children}
+        </Animated.View>
+      ) : null}
+      {showBoot ? (
         <LegacyAnimated.View
-          pointerEvents="none"
-          style={[launchStyles.overlay, { opacity: handoffOpacity }]}
+          pointerEvents={launchReady ? "none" : "auto"}
+          style={[
+            launchStyles.overlay,
+            {
+              opacity: handoffOpacity,
+              transform: [
+                { scale: handoffOpacity.interpolate({ inputRange: [0, 1], outputRange: [1.05, 1] }) },
+              ],
+            },
+          ]}
         >
           <BootScreen />
         </LegacyAnimated.View>
