@@ -92,6 +92,12 @@ describe("cloud access gate, enforced", () => {
 
     await setAccess(root, false);
     expect(await t.query(api.automation.resolveAutomationCredential, { credentialSecret: credential.secret })).toBeNull();
+    // The usage write is public too: no lastUsedAt, no audit event.
+    await expect(
+      root.mutation(api.automation.markCredentialUsed, { credentialSecret: credential.secret }),
+    ).rejects.toThrow("Credential not found");
+    const used = await root.run((ctx) => ctx.db.query("automationCredentials").collect());
+    expect(used.every((row) => row.lastUsedAt === undefined)).toBe(true);
     expect(
       await refusal(t.mutation(api.automation.exchangeBootstrapToken, { bootstrapToken: second.bootstrapToken })),
     ).toBe("cloud_access_required");
