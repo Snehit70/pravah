@@ -9,6 +9,10 @@ import { renderWithProviders } from "./renderWithProviders";
 
 const queryMock = vi.fn();
 const useMutationMock = vi.fn();
+let accessState: { state: "none" | "pending" | "approved"; enforced: boolean } = {
+  state: "approved",
+  enforced: false,
+};
 
 vi.mock("@dnd-kit/core", () => ({
   DndContext: ({ children }: { children: ReactNode }) => <div data-testid="dnd-root">{children}</div>,
@@ -59,6 +63,7 @@ vi.mock("convex/react", () => ({
   }),
   useQuery: (ref: unknown, args: unknown) => {
     if (args === "skip") return undefined;
+    if (ref === "users.getAccessState") return accessState;
     if (ref === "goalProgress.list") return { ready: true, progress: {} };
     if (ref === "goals.list") return [];
     if (ref === "goals.listLinks") return {};
@@ -89,6 +94,10 @@ vi.mock("../../convex/_generated/api", () => ({
     },
     sync: {
       upsertIntegration: "sync.upsertIntegration",
+    },
+    users: {
+      getAccessState: "users.getAccessState",
+      requestCloudAccess: "users.requestCloudAccess",
     },
   },
 }));
@@ -131,6 +140,7 @@ describe("App task flow integration", () => {
     sessionStorage.clear();
     queryMock.mockReset();
     useMutationMock.mockReset();
+    accessState = { state: "approved", enforced: false };
 
     useMutationMock.mockImplementation(() => vi.fn().mockResolvedValue(undefined));
   });
@@ -190,4 +200,26 @@ describe("App task flow integration", () => {
     expect(screen.queryByText(/tasks tracked/)).not.toBeInTheDocument();
   });
 
+  it("holds the workspace back for an account without cloud access", async () => {
+    accessState = { state: "none", enforced: true };
+    const requestCloudAccess = vi.fn().mockResolvedValue({ state: "pending" });
+    useMutationMock.mockImplementation((ref: unknown) =>
+      ref === "users.requestCloudAccess" ? requestCloudAccess : vi.fn().mockResolvedValue(undefined)
+    );
+    renderWithProviders(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Cloud access needed" })).toBeInTheDocument();
+    expect(queryMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Ask for access" }));
+    await waitFor(() => expect(requestCloudAccess).toHaveBeenCalledWith({}));
+  });
+
+  it("shows a pending request without the ask button", async () => {
+    accessState = { state: "pending", enforced: true };
+    renderWithProviders(<App />);
+
+    expect(await screen.findByRole("heading", { name: "Access pending" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ask for access" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+  });
 });

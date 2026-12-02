@@ -184,7 +184,7 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 - `localImport.importBatch` requires approval whether or not the gate is on.
 - Direct-identity and credential paths: `exchangeBootstrapToken` refuses an unapproved token owner, `resolveAutomationCredential` returns null (HTTP 401), and `completeTaskFromWidget` answers `unauthenticated`.
 - `users:backfillCloudAccess` (internal, idempotent) approves every owner with tasks, goals, automation credentials or Google accounts, plus every users row that never asked for access. It adds a users row for owners without one. It leaves alone requesters with no cloud data and rows set to `false` by hand.
-- Owner runbook for the flip (after slice 13 ships, so clients show a pending screen instead of errors):
+- Owner runbook for the flip (after slices 13 and 14 ship, so clients show a pending screen instead of errors):
   1. Deploy (`convex deploy` or a release workflow).
   2. `npx convex run --prod users:backfillCloudAccess` and check the counts.
   3. Run it again right before the flip, to catch sign-ups in between.
@@ -196,6 +196,8 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 
 ### 9. Web pending screen
 - Web stays cloud-only, but once the gate is enforced, a signed-in unapproved user sees an "Access pending" screen before any owner query mounts (`AuthenticatedApp.tsx:64`), not error toasts.
+
+As built (slice 13, `CloudAccessGate.tsx`): `App.tsx` puts the gate between sign-in and the workspace. It reads `users.getAccessState` and lets everyone through while `enforced` is false. Once enforced, an account without access sees "Cloud access needed" with "Ask for access" (`requestCloudAccess`) and "Sign out", or "Access pending" after asking. The state is a live query, so approval opens the workspace without a reload. The workspace chunk starts downloading while the check is in flight, so the check adds no wait of its own. Demo mode answers approved.
 
 ## Feature Matrix (local mode)
 
@@ -240,7 +242,8 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 10. **Upload and cutover.** Raw-import mutation, ID map, resumable batches, switch to the cloud tree.
 11. **Images after cutover.** Each local image re-uploads to its task through the cloud image pipeline, in the background, with a held copy until the task claims it.
 12. **Server gate.** The access check in every owner-scoped and credential path, behind `CLOUD_ACCESS_ENFORCED` (off), and the backfill.
-13. **Clients and flip.** Web pending screen, mobile pending state in the cloud tree, local mode for new installs, bump `minimumRuntime`, then the owner runs the backfill and flips the gate.
+13. **Web pending screen.**
+14. **Mobile and flip.** Mobile pending state in the cloud tree, local mode for new installs, bump `minimumRuntime`, then the owner runs the backfill and flips the gate.
 
 ## Acceptance Criteria
 - An existing cloud user who updates sees no new screen and no behavior change. Existing tests and Maestro flows pass unchanged.
