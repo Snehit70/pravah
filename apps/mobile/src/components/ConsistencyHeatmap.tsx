@@ -16,9 +16,14 @@
  *
  * Craft (docs/research/progress-page-dataviz.md §2):
  *  - Single validated ordinal ramp (theme.chart.heatmapRamp), quantized into
- *    discrete buckets so intensity reads as levels, not noise.
+ *    discrete buckets at the quartiles of active days, so intensity reads as
+ *    levels, not noise, and one outlier day can't wash the rest out.
  *  - Render-once: the cell array is memoized on [series]; we never animate
  *    individual cells. The whole surface fades in as one node.
+ *  - Cheap to mount: a year of history is ~365 cells, so the grid draws one
+ *    <Path> per ramp level (five nodes, not hundreds of <Rect>s) plus one
+ *    selection ring, and a single Pressable maps the touch point back to a
+ *    cell. Hundreds of per-cell press handlers made the tab lag on open.
  *  - Cells stop at today — a day that hasn't happened is not a day you missed,
  *    so the future is simply absent rather than drawn as an empty track.
  */
@@ -31,7 +36,7 @@ import {
   Text,
   View,
 } from "react-native";
-import Svg, { Rect } from "react-native-svg";
+import Svg, { Path, Rect } from "react-native-svg";
 import { haptic } from "../lib/haptic";
 import { CalendarIcon, ClockIcon, StarIcon } from "./UiIcons";
 import type { DayPoint } from "../lib/statsAggregators";
@@ -54,6 +59,17 @@ const ROWS = 7;
 const LABEL_W = 30;
 const MIN_WEEKS = 14;
 const MONTH_LABEL_H = 16;
+const CELL_RADIUS = 4;
+
+/** One rounded square as a closed sub-path, so many cells share one <Path>. */
+function cellPath(x: number, y: number): string {
+  const r = CELL_RADIUS;
+  const s = CELL - 2 * r;
+  return (
+    `M${x + r} ${y}h${s}a${r} ${r} 0 0 1 ${r} ${r}v${s}a${r} ${r} 0 0 1 ${-r} ${r}` +
+    `h${-s}a${r} ${r} 0 0 1 ${-r} ${-r}v${-s}a${r} ${r} 0 0 1 ${r} ${-r}z`
+  );
+}
 
 /** "2026-07-03" → "Fri · Jul 3" (local, locale-stable). */
 function formatDayLabel(iso: string): string {
@@ -77,14 +93,29 @@ type Props = {
   bestStreak: number;
 };
 
-type Cell = { x: number; y: number; fill: string; date: string; count: number };
+type Cell = { x: number; y: number; date: string; count: number };
+type FillLayer = { key: number; fill: string; d: string };
 type MonthTick = { key: string; label: string; x: number };
 
-/** 0 → empty track; 1..4 buckets of increasing intensity. */
-function rampColor(count: number, max: number): string {
-  if (count <= 0 || max <= 0) return chart.heatmapEmpty;
-  const bucket = Math.min(3, Math.ceil((count / max) * 4) - 1); // 0..3
-  return chart.heatmapRamp[bucket];
+/**
+ * Ramp levels split at the quartiles of active days, so each shade covers
+ * about a quarter of the days you showed up. Scaling by the busiest day let one
+ * big cleanup day fade every normal day into the palest level.
+ */
+function rampThresholds(activeCounts: number[]): [number, number, number] {
+  if (activeCounts.length === 0) return [1, 1, 1];
+  const sorted = [...activeCounts].sort((a, b) => a - b);
+  const at = (q: number) => sorted[Math.floor((sorted.length - 1) * q)];
+  return [at(0.25), at(0.5), at(0.75)];
+}
+
+/** 0 → empty track (-1); otherwise ramp level 0..3 of increasing intensity. */
+function rampBucket(count: number, [q1, q2, q3]: [number, number, number]): number {
+  if (count <= 0) return -1;
+  if (count <= q1) return 0;
+  if (count <= q2) return 1;
+  if (count <= q3) return 2;
+  return 3;
 }
 
 export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props) {
@@ -99,10 +130,12 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
     );
   };
 
-  const { cells, months, gridW, activeDays, lastActive } = useMemo(() => {
+  const { cells, cellAt, layers, months, gridW, activeDays, lastActive } = useMemo(() => {
     if (series.length === 0) {
       return {
         cells: [] as Cell[],
+        cellAt: new Map<number, Cell>(),
+        layers: [] as FillLayer[],
         months: [] as MonthTick[],
         gridW: 0,
         activeDays: 0,
@@ -110,16 +143,15 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
       };
     }
 
-    let max = 1;
-    let active = 0;
+    const activeCounts: number[] = [];
     let last: string | null = null;
     for (const p of series) {
       if (p.count > 0) {
-        active++;
+        activeCounts.push(p.count);
         last = p.date;
-        if (p.count > max) max = p.count;
       }
     }
+    const thresholds = rampThresholds(activeCounts);
 
     // Start at the first day with activity so a new user doesn't scroll through
     // a year of blanks, but never later than MIN_WEEKS ago so the grid always
@@ -134,6 +166,10 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
     const firstDow = new Date(fy, fm - 1, fd).getDay();
 
     const cells: Cell[] = [];
+    // Keyed by grid slot (col * 7 + row) so a touch point resolves in O(1).
+    const cellAt = new Map<number, Cell>();
+    // Index 0 is the empty track, 1..4 the ramp buckets.
+    const paths: string[] = ["", "", "", "", ""];
     const months: MonthTick[] = [];
     let lastMonth = -1;
 
@@ -142,13 +178,10 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
       const col = Math.floor(slot / 7);
       const row = slot % 7;
       const x = col * PITCH;
-      cells.push({
-        x,
-        y: row * PITCH,
-        fill: rampColor(p.count, max),
-        date: p.date,
-        count: p.count,
-      });
+      const cell = { x, y: row * PITCH, date: p.date, count: p.count };
+      cells.push(cell);
+      cellAt.set(slot, cell);
+      paths[rampBucket(p.count, thresholds) + 1] += cellPath(cell.x, cell.y);
 
       // Label a column the first time a new month appears in it.
       const month = Number(p.date.split("-")[1]);
@@ -161,15 +194,33 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
       }
     });
 
+    const fills = [chart.heatmapEmpty, ...chart.heatmapRamp];
+    const layers = paths
+      .map((d, i) => ({ key: i, fill: fills[i], d }))
+      .filter((layer) => layer.d.length > 0);
+
     const cols = Math.ceil((visible.length + firstDow) / 7);
     return {
       cells,
+      cellAt,
+      layers,
       months,
       gridW: cols * PITCH,
-      activeDays: active,
+      activeDays: activeCounts.length,
       lastActive: last,
     };
   }, [series]);
+
+  const selectAt = (locationX: number, locationY: number) => {
+    // The hit area is the full pitch around each cell, so a fingertip landing
+    // in the gap still counts: shift by half a gap before snapping to a slot.
+    const col = Math.floor((locationX + GAP / 2) / PITCH);
+    const row = Math.floor((locationY + GAP / 2) / PITCH);
+    if (row < 0 || row >= ROWS || col < 0) return;
+    const cell = cellAt.get(col * 7 + row);
+    if (cell) selectCell(cell);
+  };
+  const selectedCell = selected ? cells.find((c) => c.date === selected.date) : undefined;
 
   const gridH = ROWS * PITCH;
 
@@ -214,34 +265,31 @@ export function ConsistencyHeatmap({ series, currentStreak, bestStreak }: Props)
                     </Text>
                   ))}
                 </View>
-                <Svg width={Math.max(1, gridW)} height={gridH}>
-                  {cells.map((c) => (
-                    <Rect
-                      key={c.date}
-                      x={c.x}
-                      y={c.y}
-                      width={CELL}
-                      height={CELL}
-                      rx={4}
-                      fill={c.fill}
-                      stroke={selected?.date === c.date ? colors.accent : undefined}
-                      strokeWidth={selected?.date === c.date ? 2 : 0}
-                    />
-                  ))}
-                  {/* Transparent hit layer: the visible cell is 18px, but the
-                      target covers the full pitch so a fingertip can land. */}
-                  {cells.map((c) => (
-                    <Rect
-                      key={`hit-${c.date}`}
-                      x={c.x - GAP / 2}
-                      y={c.y - GAP / 2}
-                      width={PITCH}
-                      height={PITCH}
-                      fill="transparent"
-                      onPress={() => selectCell(c)}
-                    />
-                  ))}
-                </Svg>
+                <Pressable
+                  onPress={(event) =>
+                    selectAt(event.nativeEvent.locationX, event.nativeEvent.locationY)
+                  }
+                  importantForAccessibility="no"
+                  style={{ width: Math.max(1, gridW), height: gridH }}
+                >
+                  <Svg width={Math.max(1, gridW)} height={gridH} pointerEvents="none">
+                    {layers.map((layer) => (
+                      <Path key={layer.key} d={layer.d} fill={layer.fill} />
+                    ))}
+                    {selectedCell ? (
+                      <Rect
+                        x={selectedCell.x}
+                        y={selectedCell.y}
+                        width={CELL}
+                        height={CELL}
+                        rx={CELL_RADIUS}
+                        fill="none"
+                        stroke={colors.accent}
+                        strokeWidth={2}
+                      />
+                    ) : null}
+                  </Svg>
+                </Pressable>
               </View>
             </ScrollView>
           </View>
