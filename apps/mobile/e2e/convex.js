@@ -122,3 +122,5 @@ export function usePaginatedQuery(reference, args, options) {
 }
 const client = { query: async (reference, args) => query(getFunctionName(reference), args) };
 export function useConvex() { return client; }
+// The fixture account is always signed in.
+export function useConvexAuth() { return { isAuthenticated: true, isLoading: false }; }
