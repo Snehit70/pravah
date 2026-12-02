@@ -167,6 +167,9 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("../assets/icons/nav-goals.svg", () => ({
   default: () => React.createElement("svg", { "data-testid": "goal-icon" }),
 }));
+vi.mock("../assets/icons/empty-goals-summit.svg", () => ({
+  default: () => React.createElement("svg", { "data-testid": "empty-goals-art" }),
+}));
 vi.mock("../assets/icons/add-new-goal.svg", () => ({
   default: () => React.createElement("svg", { "data-testid": "add-new-goal-icon" }),
 }));
