@@ -5,7 +5,7 @@ import { authClient, authStorageReady } from "./auth-client";
 import type { SyncRequestDeps } from "./syncRequest";
 
 export type CloudSession =
-  | { kind: "ready"; client: ConvexHttpClient }
+  | { kind: "ready"; client: ConvexHttpClient; email: string }
   /** No session: it ended or expired. Signing in again fixes it. */
   | { kind: "signedOut" }
   /** Offline, or Pravah did not answer. Says nothing about the session. */
@@ -23,16 +23,22 @@ export async function cloudSession(): Promise<CloudSession> {
   const result = await authClient.convex.token({ fetchOptions: { throw: false } }).catch(() => null);
   if (!result) return { kind: "unreachable" };
   const token = result.data?.token;
-  if (token) {
-    const client = new ConvexHttpClient(convexUrl);
-    client.setAuth(token);
-    return { kind: "ready", client };
-  }
-  // The token route answers 401 without a session. Any other failure
-  // (no response, a server error) leaves the session unknown.
-  if (!result.error) return { kind: "signedOut" };
-  const { status } = result.error;
-  return status === 401 || status === 403 ? { kind: "signedOut" } : { kind: "unreachable" };
+  if (!token) return noSession(result.error);
+  // Whose session it is: the caller checks it against the request.
+  const current = await authClient.getSession({ fetchOptions: { throw: false } }).catch(() => null);
+  if (!current) return { kind: "unreachable" };
+  const email = current.data?.user?.email;
+  if (!email) return noSession(current.error);
+  const client = new ConvexHttpClient(convexUrl);
+  client.setAuth(token);
+  return { kind: "ready", client, email };
+}
+
+/** Auth routes answer 401 without a session. Any other failure (no
+ *  response, a server error) leaves the session unknown. */
+function noSession(error: { status: number } | null | undefined): CloudSession {
+  if (!error) return { kind: "signedOut" };
+  return error.status === 401 || error.status === 403 ? { kind: "signedOut" } : { kind: "unreachable" };
 }
 
 /** The phone's Google sign-in when it is `email`, with a fresh ID token.
@@ -73,8 +79,9 @@ export const syncRequestDeps: SyncRequestDeps = {
   async cloud() {
     const session = await cloudSession();
     if (session.kind !== "ready") return session.kind === "signedOut" ? "signedOut" : null;
-    const { client } = session;
+    const { client, email } = session;
     return {
+      email,
       requestAccess: () => client.mutation(api.users.requestCloudAccess, {}),
       accessState: () => client.query(api.users.getAccessState, {}),
     };
