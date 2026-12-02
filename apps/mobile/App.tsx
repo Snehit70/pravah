@@ -744,34 +744,33 @@ function MobileApp() {
       const collection = await convex.query(api.taskImages.getTaskImageCollection, { taskId });
       const slots = MAX_TASK_IMAGE_COUNT - collection.active.length;
       if (slots <= 0) return "gone";
-      const selectedUploadIds = await taskImageCoordinator.select("photos", slots, {
+      // Kept apart from the Add Task draft, which may be open meanwhile.
+      const uploadId = await taskImageCoordinator.prepareBackground({
         kind: "photos",
         uri: image.uri,
         previewUri: image.uri,
       });
-      const selection = new Set(selectedUploadIds);
-      const views = taskImageCoordinator.getViewStates().filter((view) => selection.has(view.uploadId));
-      const ready = views.filter((view) => view.state === "pending").map((view) => view.uploadId);
-      if (ready.length === 0) {
-        taskImageCoordinator.discardUploads(views.map((view) => view.uploadId));
-        throw new Error(taskImageCoordinator.getLastError() ?? "image_not_prepared");
+      let result: Awaited<ReturnType<typeof addTaskImagesMutation>>;
+      try {
+        result = await addTaskImagesMutation({
+          taskId,
+          imageInputs: [image.caption ? { uploadId, caption: image.caption } : { uploadId }],
+          expectedRevision: collection.revision,
+        });
+      } catch (error) {
+        taskImageCoordinator.discardUploads([uploadId]);
+        throw error;
       }
-      const result = await addTaskImagesMutation({
-        taskId,
-        imageInputs: ready.map((uploadId) => (image.caption ? { uploadId, caption: image.caption } : { uploadId })),
-        expectedRevision: collection.revision,
-      });
       if (result.stale) {
-        taskImageCoordinator.discardUploads(ready);
+        taskImageCoordinator.discardUploads([uploadId]);
         throw new Error("image_collection_changed");
       }
-      taskImageCoordinator.associateUploadsWithTask(cloudTaskId, ready);
+      taskImageCoordinator.associateUploadsWithTask(cloudTaskId, [uploadId]);
       taskImageCoordinator.associateTaskImageOrder(
         cloudTaskId,
         result.active.map((active) => active.taskImageId),
       );
-      void taskImageCoordinator.beginUploadAfterSave();
-      taskImageCoordinator.clearAfterSaveAndStay(selectedUploadIds);
+      void taskImageCoordinator.beginUploadAfterSave([uploadId]);
       return "added";
     },
     [addTaskImagesMutation, convex, taskImageCoordinator],
