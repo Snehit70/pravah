@@ -2,7 +2,7 @@
 
 import { fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../components/ScrollViewWithScrollbar", async () => {
   const { ScrollView } = await import("react-native");
@@ -215,9 +215,14 @@ vi.mock("../hooks/useReducedMotion", () => ({
   useReducedMotion: () => true, // reduced motion → components skip animation branches
 }));
 
+const goalsMock = vi.hoisted(() => ({
+  goals: [] as Array<{ id: string; text: string; deadline?: string }>,
+  links: {} as Record<string, string>,
+}));
+
 vi.mock("../hooks/useGoals", () => ({
-  useGoals: () => ({ goals: [], isHydrated: true }),
-  useGoalLinks: () => ({}),
+  useGoals: () => ({ goals: goalsMock.goals, isHydrated: true }),
+  useGoalLinks: () => goalsMock.links,
 }));
 
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -236,7 +241,10 @@ function task(id: string, title: string, completedAt?: number): MobileTask {
   };
 }
 
-function renderScreen(completed: MobileTask[]) {
+function renderScreen(
+  completed: MobileTask[],
+  extra: Partial<React.ComponentProps<typeof InsightsScreen>> = {},
+) {
   return render(
     <InsightsScreen
       tasks={completed}
@@ -246,11 +254,17 @@ function renderScreen(completed: MobileTask[]) {
       tabBarHeight={60}
       onRefresh={vi.fn(async () => undefined)}
       renderCompletedTaskItem={({ item }) => <span>{item.title}</span>}
+      {...extra}
     />,
   );
 }
 
 describe("Progress screen", () => {
+  afterEach(() => {
+    goalsMock.goals = [];
+    goalsMock.links = {};
+  });
+
   const completed = [
     task("one", "Ship redesign", Date.now()),
     task("two", "Write release notes", Date.now() - 1000),
@@ -273,10 +287,11 @@ describe("Progress screen", () => {
     expect(screen.queryByText("Loading your progress…")).toBeNull();
   });
 
-  it("renders the analytics sections without legacy subtabs", () => {
+  it("renders the analytics sections without legacy subtabs", async () => {
     renderScreen(completed);
     expect(screen.getByText("Recent momentum")).toBeTruthy();
-    expect(screen.getByText("Journey")).toBeTruthy();
+    // Rhythm and Journey mount a frame after Momentum.
+    expect(await screen.findByText("Journey")).toBeTruthy();
     expect(screen.getByText("Rhythm")).toBeTruthy();
     // The inline "Recently completed" list was dropped in the redesign.
     expect(screen.queryByText("Recently completed")).toBeNull();
@@ -307,7 +322,15 @@ describe("Progress screen", () => {
   it("shows a loaded empty history rather than waiting indefinitely", () => {
     renderScreen([]);
     expect(screen.queryByText("Loading Progress")).toBeNull();
-    expect(screen.getByText("Recent momentum")).toBeTruthy();
+    expect(screen.getByText("No progress yet.")).toBeTruthy();
+  });
+
+  it("swaps the charts for one empty state until the first completion", () => {
+    renderScreen([task("active", "Still in Inbox")]);
+    expect(screen.getByText("No progress yet.")).toBeTruthy();
+    expect(screen.queryByText("Recent momentum")).toBeNull();
+    expect(screen.queryByText("Rhythm")).toBeNull();
+    expect(screen.queryByText("Journey")).toBeNull();
   });
 
   it("switches the momentum range", () => {
@@ -334,10 +357,10 @@ describe("Progress screen", () => {
     expect(screen.getByLabelText(/tasks completed last 7 days/i)).toBeTruthy();
   });
 
-  it("toggles the rhythm metric between weekday and hour", () => {
+  it("toggles the rhythm metric between weekday and hour", async () => {
     renderScreen(completed);
     // Both metrics live behind one full-width chart now, not side-by-side panels.
-    fireEvent.click(screen.getByRole("button", { name: "Focus by hour" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Focus by hour" }));
     expect(
       screen.getByRole("button", { name: "Focus by hour" }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -346,9 +369,16 @@ describe("Progress screen", () => {
     ).toBe("false");
   });
 
-  it("toggles the rhythm chart shape independently of the metric", () => {
+  it("says which range Rhythm covers, since the control sits on Momentum", async () => {
     renderScreen(completed);
-    fireEvent.click(screen.getByRole("button", { name: /show as a line/i }));
+    expect(await screen.findByText("When you finish tasks, last 30 days")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /show last 7 days/i }));
+    expect(screen.getByText("When you finish tasks, last 7 days")).toBeTruthy();
+  });
+
+  it("toggles the rhythm chart shape independently of the metric", async () => {
+    renderScreen(completed);
+    fireEvent.click(await screen.findByRole("button", { name: /show as a line/i }));
     expect(
       screen.getByRole("button", { name: /show as a line/i }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -366,7 +396,7 @@ describe("Progress screen", () => {
     fireEvent.click(screen.getByRole("button", { name: /view completion history/i }));
     expect(screen.getByText("Completion history")).toBeTruthy();
 
-    fireEvent.change(screen.getByPlaceholderText("Search completed Tasks"), {
+    fireEvent.change(screen.getByPlaceholderText("Search completed tasks"), {
       target: { value: "release" },
     });
     expect(screen.getAllByText("Write release notes").length).toBeGreaterThan(0);
@@ -387,8 +417,12 @@ describe("Progress screen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /view completion history/i }));
 
-    expect(screen.getByRole("button", { name: "7 days" }).getAttribute("aria-pressed"))
+    // Opens on All, so the list matches the count on the entry row.
+    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed"))
       .toBe("true");
+    expect(screen.getByText("Finished earlier")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "7 days" }));
     expect(screen.getByText("Finished today")).toBeTruthy();
     expect(screen.getByText("Finished yesterday")).toBeTruthy();
     expect(screen.queryByText("Finished earlier")).toBeNull();
@@ -403,5 +437,30 @@ describe("Progress screen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "All" }));
     expect(screen.getByText("Finished earlier")).toBeTruthy();
+  });
+
+  it("opens a goal from its row and the Goals tab from the overflow footer", () => {
+    goalsMock.goals = Array.from({ length: 7 }, (_, i) => ({
+      id: `goal-${i}`,
+      text: `Goal ${i}`,
+      ...(i === 0 ? { deadline: "2000-01-01" } : {}),
+    }));
+    const tasks = goalsMock.goals.flatMap((goal) => [
+      task(`${goal.id}-done`, `${goal.text} done`, Date.now()),
+      task(`${goal.id}-open`, `${goal.text} open`),
+    ]);
+    goalsMock.links = Object.fromEntries(
+      tasks.map((t) => [String(t._id), String(t._id).replace(/-(done|open)$/, "")]),
+    );
+    const onOpenGoal = vi.fn();
+    const onOpenGoals = vi.fn();
+    renderScreen(tasks, { onOpenGoal, onOpenGoals });
+
+    expect(screen.getByText("7 goals open · 1 overdue")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Goal 0, 1 of 2 tasks done, overdue/ }));
+    expect(onOpenGoal).toHaveBeenCalledWith("goal-0");
+
+    fireEvent.click(screen.getByRole("button", { name: /1 more goal\. Open Goals\./ }));
+    expect(onOpenGoals).toHaveBeenCalled();
   });
 });

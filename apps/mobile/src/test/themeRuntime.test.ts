@@ -112,7 +112,7 @@ describe("mobile theme runtime", () => {
 
   it("keeps dark text and accent roles above the agreed contrast floor", () => {
     setThemeRuntime("dark", "purple");
-    for (const accent of ["purple", "copper", "teal", "rose"] as const) {
+    for (const accent of ["purple", "copper", "teal", "rose", "violet"] as const) {
       setThemeRuntime("dark", accent);
       for (const background of [colors.bg, colors.bgSurface, colors.bgCard, colors.bgFloating]) {
         for (const text of [colors.textPrimary, colors.textSecondary, colors.textMuted, colors.textDim]) {
@@ -129,7 +129,7 @@ describe("mobile theme runtime", () => {
     setThemeRuntime("dark", "purple");
     const roles = ["priorityP1", "priorityP2", "priorityP3", "success", "warning", "deadline", "error"] as const;
     const expected = roles.map((role) => colors[role]);
-    for (const accent of ["purple", "copper", "teal", "rose"] as const) {
+    for (const accent of ["purple", "copper", "teal", "rose", "violet"] as const) {
       setThemeRuntime("dark", accent);
       expect(roles.map((role) => colors[role])).toEqual(expected);
       for (const foreground of expected) {
@@ -139,7 +139,7 @@ describe("mobile theme runtime", () => {
   });
 
   it("keeps dark pill text readable on its actual fill across every accent", () => {
-    for (const accent of ["purple", "copper", "teal", "rose"] as const) {
+    for (const accent of ["purple", "copper", "teal", "rose", "violet"] as const) {
       setThemeRuntime("dark", accent);
       const pills = [
         ...(["p1", "p2", "p3"] as const).map(priorityPillFor),
@@ -157,7 +157,7 @@ describe("mobile theme runtime", () => {
   });
 
   it("preserves the light pill colors and goal assignments across every accent", () => {
-    for (const accent of ["purple", "copper", "teal", "rose"] as const) {
+    for (const accent of ["purple", "copper", "teal", "rose", "violet"] as const) {
       setThemeRuntime("light", accent);
       const goalPairs = [
         [colors.accentSoft, colors.accent],

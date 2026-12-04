@@ -23,7 +23,8 @@ import Animated, {
 import { Modal, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { FlatListWithScrollbar } from "../components/FlatListWithScrollbar";
 import Svg, { Path } from "react-native-svg";
-import { colors, motion, radii, spacing, typography } from "../theme/tokens";
+import InboxZeroArt from "../assets/icons/empty-inbox-zero.svg";
+import { colors, fonts, motion, radii, spacing, typography } from "../theme/tokens";
 import { createThemedStyles } from "../theme/themeRuntime";
 import type { MobileTask } from "../components/TaskCard";
 import { InboxTaskRow } from "../components/InboxTaskRow";
@@ -202,25 +203,6 @@ function SelectGlyph({ size = 15, color = colors.accent }: { size?: number; colo
   );
 }
 
-function InboxEmptyIcon({ size = 28 }: { size?: number }) {
-  return (
-    <Svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke={colors.textSecondary}
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <Path d="M3 8.5h18l-2 9.5H5L3 8.5Z" />
-      <Path d="M8 8.5V6.75A1.75 1.75 0 0 1 9.75 5h4.5A1.75 1.75 0 0 1 16 6.75V8.5" />
-      <Path d="M3.75 13h4.7l1.1 2h4.9l1.1-2h4.7" />
-    </Svg>
-  );
-}
-
 export function InboxScreen({
   tasks,
   isLoading,
@@ -394,23 +376,28 @@ export function InboxScreen({
     </Animated.View>
   ) : (
     <Animated.View entering={reducedMotion ? undefined : FadeIn.duration(400)} style={styles.emptyWrap}>
-      <View style={styles.emptyIconWrap}>
-        <InboxEmptyIcon />
-      </View>
+      <InboxZeroArt
+        color={colors.textPrimary}
+        width={148}
+        height={86}
+        style={styles.emptyArt}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      />
       <Text style={styles.emptyTitle}>Everything has a place.</Text>
-      <Text style={styles.emptyText}>
-        {hasHiddenGoalLinkedTasks
-          ? "Goal-linked tasks are hidden. Change this in Settings → Interaction."
-          : "Capture new loose work when it appears."}
-      </Text>
+      {hasHiddenGoalLinkedTasks ? (
+        <Text style={styles.emptyText}>
+          Goal-linked tasks are hidden. Change this in Settings → Interaction.
+        </Text>
+      ) : null}
       <Pressable
         onPress={onCapture}
         hitSlop={12}
         accessibilityRole="button"
         accessibilityLabel="Capture a task"
-        style={({ pressed }) => [styles.emptyCtaWrap, pressed && { opacity: 0.6 }]}
+        style={({ pressed }) => [styles.emptyAction, pressed && { opacity: 0.75 }]}
       >
-        <Text style={styles.emptyCta}>Capture a task</Text>
+        <Text style={styles.emptyActionText}>Capture a task</Text>
       </Pressable>
     </Animated.View>
   );
@@ -813,16 +800,8 @@ const styles = createThemedStyles({
     gap: spacing.sm,
     alignItems: "center",
   },
-  emptyIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: radii.full,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    marginBottom: spacing.xs,
+  emptyArt: {
+    marginBottom: spacing.md,
   },
   emptyTitle: {
     color: colors.textPrimary,
@@ -842,5 +821,20 @@ const styles = createThemedStyles({
   emptyCta: {
     color: colors.accent,
     ...typography.micro,
+  },
+  // Matches the Goals empty state's Add goal button.
+  emptyAction: {
+    minHeight: 44,
+    paddingHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radii.lg,
+    backgroundColor: colors.accent,
+  },
+  emptyActionText: {
+    ...typography.bodyMd,
+    fontFamily: fonts.sansSemibold,
+    color: colors.textInverse,
   },
 });

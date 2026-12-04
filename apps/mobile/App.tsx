@@ -5,9 +5,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   Animated as LegacyAnimated,
+  Easing as LegacyEasing,
   Appearance,
   AppState,
   BackHandler,
+  InteractionManager,
   Modal,
   Pressable,
   Share,
@@ -41,13 +43,18 @@ import {
   useWorkspaceMode,
   type WorkspaceMode,
 } from "./src/lib/workspaceMode";
+import { isCloudAccessRequired } from "./src/lib/cloudAccess";
+import { cloudAccessHintReady } from "./src/lib/cloudAccessHint";
+import { CloudAccessGate } from "./src/components/CloudAccessGate";
 import { useConfirm } from "./src/hooks/useConfirm";
 import {
   cancelSyncRequest,
   checkSyncRequest,
   completeSyncRequest,
   loadSyncRequest,
+  reopenSyncRequest,
   resetSyncRequest,
+  sameAccount,
 } from "./src/lib/syncRequest";
 import type { UploadProgress } from "./src/lib/syncUpload";
 import { api } from "../../convex/_generated/api";
@@ -76,6 +83,7 @@ import {
 import { shareDiagnosticsBundle } from "./src/lib/diagnosticsExport";
 import { useGoalLinks, useGoals } from "./src/hooks/useGoals";
 import { useConvexGoalsSync } from "./src/hooks/useConvexGoalsSync";
+import { forgetGoalCaches } from "./src/lib/goalsStorage";
 import { useGoalMutations } from "./src/hooks/useGoalMutations";
 
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -166,12 +174,8 @@ import {
   resolveTaskImageBytes,
   retainLocalTaskImages,
 } from "./src/lib/taskImageLibrary";
-import {
-  AlertCircleIcon,
-  CloseIcon,
-  InfoCircleIcon,
-  SyncLoopIcon,
-} from "./src/components/UiIcons";
+import { SyncLoopIcon } from "./src/components/UiIcons";
+import { AppToast } from "./src/components/AppToast";
 import AppSettingsIcon from "./src/assets/icons/app-settings.svg";
 import KairoMarkIcon from "./src/assets/icons/settings-kairo.svg";
 
@@ -197,6 +201,9 @@ const taskImageManifestStore = {
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
+/** A Start sync failure the user can act on; its message is the toast. */
+class StartSyncError extends Error {}
+
 function normalizeDeadlineInput(raw: string): { value?: string; error?: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { value: undefined };
@@ -220,10 +227,6 @@ function tabEnter() {
 }
 
 // ── Main App ───────────────────────────────────────────────────────────
-
-// Until local mode ships to everyone (it must reach parity first), only dev
-// builds and builds with EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1 offer it.
-const LOCAL_MODE_ENTRY = __DEV__ || process.env.EXPO_PUBLIC_PRAVAH_LOCAL_MODE === "1";
 
 function MobileApp() {
   const { markInteractive } = useObserve();
@@ -337,6 +340,9 @@ function MobileApp() {
     });
     if (!accepted) return;
     mobileLogger.info("workspace_mode_chosen", { mode: "local" });
+    // A cloud session that expired skips sign-out, which would have cleared
+    // these. A new local workspace would import its Goals.
+    await forgetGoalCaches();
     await setWorkspaceMode("local");
   }, [confirm]);
 
@@ -391,6 +397,11 @@ function MobileApp() {
   // ── Data ────────────────────────────────────────────────────────────
 
   const [laterDatesRequested, setLaterDatesRequested] = useState(false);
+  // Progress needs every completed task. Once asked for (first visit, or the
+  // idle warm-up below) the request latches for the session, so returning to
+  // the tab never waits on that query again.
+  const [progressHistoryRequested, setProgressHistoryRequested] = useState(false);
+  if (activeTab === "insights" && !progressHistoryRequested) setProgressHistoryRequested(true);
   const [selectedGoalForTasks, setSelectedGoalForTasks] = useState<string | null>(null);
   const progressSummary = useStoreQuery(api.goalProgress.list, session ? {} : "skip");
   const prepareProgress = useStoreMutation(api.goalProgress.prepare);
@@ -409,13 +420,17 @@ function MobileApp() {
   const nearTimelineEndDate = new Date();
   nearTimelineEndDate.setDate(nearTimelineEndDate.getDate() + 14);
   const nearTimelineEnd = toIsoDate(nearTimelineEndDate);
-  const needsWholeTimeline = isKairoActive || activeTab === "goals" || activeTab === "insights";
+  const needsWholeTimeline =
+    isKairoActive || activeTab === "goals" || activeTab === "insights" || progressHistoryRequested;
   if (needsWholeTimeline && !laterDatesRequested) setLaterDatesRequested(true);
   const includeLaterTimeline = laterDatesRequested || needsWholeTimeline;
   const requestLaterDates = useCallback(() => setLaterDatesRequested(true), []);
 
   const includeCompletedHistory =
-    isKairoActive || activeTab === "insights" || (activeTab === "goals" && !progressSummary?.ready);
+    isKairoActive ||
+    activeTab === "insights" ||
+    progressHistoryRequested ||
+    (activeTab === "goals" && !progressSummary?.ready);
   const {
     today,
     tomorrow,
@@ -446,6 +461,20 @@ function MobileApp() {
       activeTab === "goals" ||
       activeTab === "insights",
   });
+  // On a local workspace that history is an on-device read, so warm it once
+  // the first screen has settled rather than on the first tap into Progress.
+  // Cloud workspaces keep loading it on demand to spare the network.
+  useEffect(() => {
+    if (cloudFeatures || progressHistoryRequested || isTimelineLoading) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const task = InteractionManager.runAfterInteractions(() => {
+      timer = setTimeout(() => setProgressHistoryRequested(true), 1500);
+    });
+    return () => {
+      task.cancel();
+      if (timer) clearTimeout(timer);
+    };
+  }, [cloudFeatures, progressHistoryRequested, isTimelineLoading]);
   const taskImageBudgetStatus = useStoreQuery(
     api.taskImageBudget.getOwnerBudgetStatus,
     session && cloudFeatures && isAuthStorageReady ? {} : "skip"
@@ -749,34 +778,37 @@ function MobileApp() {
       const collection = await convex.query(api.taskImages.getTaskImageCollection, { taskId });
       const slots = MAX_TASK_IMAGE_COUNT - collection.active.length;
       if (slots <= 0) return "gone";
-      const selectedUploadIds = await taskImageCoordinator.select("photos", slots, {
+      // Kept apart from the Add Task draft, which may be open meanwhile.
+      const uploadId = await taskImageCoordinator.prepareBackground({
         kind: "photos",
         uri: image.uri,
         previewUri: image.uri,
       });
-      const selection = new Set(selectedUploadIds);
-      const views = taskImageCoordinator.getViewStates().filter((view) => selection.has(view.uploadId));
-      const ready = views.filter((view) => view.state === "pending").map((view) => view.uploadId);
-      if (ready.length === 0) {
-        taskImageCoordinator.discardUploads(views.map((view) => view.uploadId));
-        throw new Error(taskImageCoordinator.getLastError() ?? "image_not_prepared");
+      let result: Awaited<ReturnType<typeof addTaskImagesMutation>>;
+      try {
+        result = await addTaskImagesMutation({
+          taskId,
+          imageInputs: [image.caption ? { uploadId, caption: image.caption } : { uploadId }],
+          expectedRevision: collection.revision,
+        });
+      } catch (error) {
+        taskImageCoordinator.discardUploads([uploadId]);
+        throw error;
       }
-      const result = await addTaskImagesMutation({
-        taskId,
-        imageInputs: ready.map((uploadId) => (image.caption ? { uploadId, caption: image.caption } : { uploadId })),
-        expectedRevision: collection.revision,
-      });
       if (result.stale) {
-        taskImageCoordinator.discardUploads(ready);
+        taskImageCoordinator.discardUploads([uploadId]);
         throw new Error("image_collection_changed");
       }
-      taskImageCoordinator.associateUploadsWithTask(cloudTaskId, ready);
+      taskImageCoordinator.associateUploadsWithTask(cloudTaskId, [uploadId]);
       taskImageCoordinator.associateTaskImageOrder(
         cloudTaskId,
         result.active.map((active) => active.taskImageId),
       );
-      void taskImageCoordinator.beginUploadAfterSave();
-      taskImageCoordinator.clearAfterSaveAndStay(selectedUploadIds);
+      // The move queue forgets the image once this returns, so the manifest
+      // must hold it first: a restart then finishes the upload.
+      // A failed save must not fail the move: the Task already holds the image.
+      await taskImageCoordinator.saveManifest().catch(() => undefined);
+      void taskImageCoordinator.beginUploadAfterSave([uploadId]);
       return "added";
     },
     [addTaskImagesMutation, convex, taskImageCoordinator],
@@ -843,6 +875,8 @@ function MobileApp() {
     await clearSnapshot();
     await clearHomeWidgets();
     await googleSignOut();
+    // After the session ends, so no live goals query writes the caches back.
+    await forgetGoalCaches();
     // Back to the sign-in screen, which offers both ways in again.
     await setWorkspaceMode(null);
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
@@ -886,22 +920,42 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     setSyncUpload({ done: 0, total: 0 });
     try {
-      const [{ authedCloudClient, syncRequestDeps }, { exportLocalWorkspaceRef }, { uploadWorkspace }] =
+      const [{ cloudSession, syncRequestDeps }, { exportLocalWorkspaceRef }, { uploadWorkspace }] =
         await Promise.all([
           import("./src/lib/syncRequestCloud"),
           import("./src/store/local/localUploadOverrides"),
           import("./src/lib/syncUpload"),
         ]);
-      let client = await authedCloudClient();
-      if (!client) {
-        // The session from the request ended. Sign in again to continue.
-        setSyncUpload(null);
-        if (!(await syncRequestDeps.signIn())) return;
-        setSyncUpload({ done: 0, total: 0 });
-        client = await authedCloudClient();
-        if (!client) throw new Error("Could not reach Pravah. Try again.");
+      const request = await loadSyncRequest();
+      if (request.status !== "approved") throw new StartSyncError("The sync request is no longer open.");
+      const wrongAccount = `Sign in with ${request.email}, the account that asked for sync.`;
+      let session = await cloudSession();
+      if (session.kind === "ready" && !sameAccount(session.email, request.email)) {
+        // Another account's session: its workspace is not this one.
+        await syncRequestDeps.signOut().catch(() => undefined);
+        session = { kind: "signedOut" };
       }
-      const cloud = client;
+      if (session.kind === "signedOut") {
+        // The session from the request ended. Sign in again, with the
+        // account that asked: a different one could be unapproved, or hold
+        // someone else's workspace.
+        setSyncUpload(null);
+        const email = await syncRequestDeps.signIn(request.email).catch(() => {
+          throw new StartSyncError(`Could not sign in with ${request.email}. Try again.`);
+        });
+        if (!email) return;
+        if (!sameAccount(email, request.email)) {
+          await syncRequestDeps.signOut().catch(() => undefined);
+          throw new StartSyncError(wrongAccount);
+        }
+        setSyncUpload({ done: 0, total: 0 });
+        session = await cloudSession();
+      }
+      if (session.kind !== "ready") {
+        throw new StartSyncError("Could not reach Pravah. Check your connection and try again.");
+      }
+      if (!sameAccount(session.email, request.email)) throw new StartSyncError(wrongAccount);
+      const cloud = session.client;
       const { runtime } = await openLocalWorkspace();
       const workspace = await runtime.query(exportLocalWorkspaceRef, {});
       const cloudIds = await uploadWorkspace(
@@ -919,26 +973,31 @@ function MobileApp() {
         heldImages,
       });
 
-      // The switch. Reminders, the snapshot and widgets name local task ids;
-      // the cloud workspace rebuilds them. The SQLite file stays on the phone
-      // as a rollback copy until a later release removes it.
+      // The switch. Reminders, the snapshot, widgets and the goal caches name
+      // local task ids; the cloud workspace rebuilds them. The SQLite file
+      // stays on the phone as a rollback copy until a later release removes it.
       const { cancelAllRemindersAsync } = await import("./src/lib/syncReminders");
       await cancelAllRemindersAsync().catch(() => undefined);
       await clearSnapshot();
       await clearHomeWidgets();
+      await forgetGoalCaches();
       await completeSyncRequest();
       await setWorkspaceMode("cloud");
       await closeLocalWorkspace();
     } catch (error) {
       setSyncUpload(null);
-      const { ConvexError } = await import("convex/values");
-      const notApproved = error instanceof ConvexError && error.data === "cloud_access_required";
+      const notApproved = isCloudAccessRequired(error);
       mobileLogger.warn("local_sync_upload_failed", { errorType: classifyError(error), notApproved });
+      // Approval was withdrawn: the request waits again, and checks pick up
+      // a later approval.
+      if (notApproved) await reopenSyncRequest(Date.now()).catch(() => undefined);
       showToast({
         kind: "error",
         message: notApproved
-          ? "This account is not approved for sync."
-          : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
+          ? "This account is not approved for sync anymore. The request is waiting again."
+          : error instanceof StartSyncError
+            ? error.message
+            : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
       });
     }
   }, [clearSnapshot, confirm, setIsSettingsModalOpen, showToast]);
@@ -1486,6 +1545,20 @@ function MobileApp() {
     setActiveTab("goals");
   }, [goalLinks, selectedCompletedTask, setActiveTab]);
 
+  const openGoalsFromProgress = useCallback((goalId?: string) => {
+    setFocusGoalId(goalId ?? null);
+    didManuallyChangeTabRef.current = true;
+    setActiveTab("goals");
+  }, [setActiveTab]);
+  const openGoalFromProgress = useCallback(
+    (goalId: string) => openGoalsFromProgress(goalId),
+    [openGoalsFromProgress],
+  );
+  const openAllGoalsFromProgress = useCallback(
+    () => openGoalsFromProgress(),
+    [openGoalsFromProgress],
+  );
+
   // Settings/sign-out are session-level affordances and must remain reachable
   // even while we're still rendering a workspace snapshot or boot shell.
   const canOpenSession = Boolean(session) && !sessionLoading;
@@ -1620,7 +1693,7 @@ function MobileApp() {
         canGoogleSignIn={canGoogleSignIn}
         isSigningIn={isSigningIn || isSigningOut}
         onGoogleSignIn={() => void handleGoogleSignIn()}
-        onUseWithoutAccount={LOCAL_MODE_ENTRY ? () => void handleUseWithoutAccount() : undefined}
+        onUseWithoutAccount={() => void handleUseWithoutAccount()}
         onOpenDiagnostics={() => void handleShareDiagnostics()}
       />
     );
@@ -1743,53 +1816,11 @@ function MobileApp() {
 
       {/* Toast — floats over the content just under the header, so showing it
           never pushes the list down. */}
-      {toast ? (
-        <Animated.View
-          entering={reducedMotion ? undefined : FadeIn.duration(200)}
-          accessibilityLiveRegion={toast.kind === "error" ? "assertive" : "polite"}
-          style={[
-            styles.toastWrap,
-            { top: isGoalDetailOpen ? spacing.sm : headerHeight + spacing.xs },
-          ]}
-        >
-          <View
-            style={[
-              styles.toastCard,
-              toast.kind === "error" ? styles.toastError : styles.toastInfo,
-            ]}
-          >
-            {toast.kind === "error" ? (
-              <AlertCircleIcon color={colors.error} size={18} />
-            ) : (
-              <InfoCircleIcon color={colors.accent} size={18} />
-            )}
-            <Text style={styles.toastText}>{toast.message}</Text>
-            {toast.action ? (
-              <Pressable
-                onPress={() => {
-                  dismissToast();
-                  toast.action?.run();
-                }}
-                hitSlop={12}
-                accessibilityRole="button"
-                accessibilityLabel={toast.action.label}
-                style={({ pressed }) => [styles.toastAction, pressed && { opacity: 0.6 }]}
-              >
-                <Text style={styles.toastActionText}>{toast.action.label}</Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={dismissToast}
-              hitSlop={14}
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss notification"
-              style={({ pressed }) => [styles.toastDismiss, pressed && { opacity: 0.6 }]}
-            >
-              <CloseIcon color={colors.textMuted} size={18} strokeWidth={1.9} />
-            </Pressable>
-          </View>
-        </Animated.View>
-      ) : null}
+      <AppToast
+        toast={toast}
+        onDismiss={dismissToast}
+        top={isGoalDetailOpen ? spacing.sm : headerHeight + spacing.xs}
+      />
 
       {/* Retry banner — same left-rule pattern, tap target marked by a mono
           action word in copper rather than button chrome. */}
@@ -1923,6 +1954,8 @@ function MobileApp() {
               tabBarHeight={tabBarHeight}
               onRefresh={handleRefresh}
               renderCompletedTaskItem={renderProgressCompletedTaskItem}
+              onOpenGoal={openGoalFromProgress}
+              onOpenGoals={openAllGoalsFromProgress}
             />
           </ScreenErrorBoundary>
         </Animated.View>
@@ -2182,6 +2215,8 @@ function MobileApp() {
         onWipeLocalData={handleWipeLocalData}
         onStartSync={() => void handleStartSync()}
         showToast={showToast}
+        toast={isSettingsModalOpen ? toast : null}
+        onDismissToast={dismissToast}
       />
       <Modal visible={syncUpload !== null} animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
         <BootScreen
@@ -2266,7 +2301,8 @@ function LaunchGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    authStorageReady.finally(() => {
+    // The access hint loads alongside the auth cache, so it adds no wait.
+    Promise.all([authStorageReady, cloudAccessHintReady]).finally(() => {
       if (mounted) {
         mobileLogger.info("auth_storage_ready");
         setStorageReady(true);
@@ -2301,7 +2337,8 @@ function LaunchGate({ children }: { children: ReactNode }) {
     handoffOpacity.setValue(1);
     const animation = LegacyAnimated.timing(handoffOpacity, {
       toValue: 0,
-      duration: 220,
+      duration: 520,
+      easing: LegacyEasing.out(LegacyEasing.cubic),
       useNativeDriver: true,
     });
     animation.start(({ finished }) => {
@@ -2310,24 +2347,31 @@ function LaunchGate({ children }: { children: ReactNode }) {
     return () => animation.stop();
   }, [handoffOpacity, launchReady, reducedMotion]);
 
-  if (!launchReady) {
-    const detail = !fontsLoaded
-      ? "Loading Pravah's interface."
-      : "Restoring your secure session cache.";
-    return <BootScreen detail={detail} />;
-  }
-
+  // One boot screen stays mounted from launch through the hand-off, so its
+  // light keeps sweeping while it dissolves over the app instead of a second
+  // copy fading in on top.
+  const showBoot = !launchReady || (!reducedMotion && showHandoffOverlay);
   return (
     <View style={launchStyles.container}>
-      <Animated.View entering={FadeIn.duration(reducedMotion ? 0 : 180)} style={launchStyles.content}>
-        {children}
-      </Animated.View>
-      {!reducedMotion && showHandoffOverlay ? (
+      {launchReady ? (
+        <Animated.View entering={FadeIn.duration(reducedMotion ? 0 : 180)} style={launchStyles.content}>
+          {children}
+        </Animated.View>
+      ) : null}
+      {showBoot ? (
         <LegacyAnimated.View
-          pointerEvents="none"
-          style={[launchStyles.overlay, { opacity: handoffOpacity }]}
+          pointerEvents={launchReady ? "none" : "auto"}
+          style={[
+            launchStyles.overlay,
+            {
+              opacity: handoffOpacity,
+              transform: [
+                { scale: handoffOpacity.interpolate({ inputRange: [0, 1], outputRange: [1.05, 1] }) },
+              ],
+            },
+          ]}
         >
-          <BootScreen detail="Opening your workspace." />
+          <BootScreen />
         </LegacyAnimated.View>
       ) : null}
     </View>
@@ -2389,7 +2433,13 @@ function WorkspaceModeGate() {
         <CloudSessionSource>
           <RootErrorBoundary>
             <ConfirmProvider>
-              <MobileApp />
+              {/* Outside the workspace's own boundary, so an account the
+                  server turns away gets the access screen, not the error. */}
+              <CloudAccessGate>
+                <RootErrorBoundary>
+                  <MobileApp />
+                </RootErrorBoundary>
+              </CloudAccessGate>
             </ConfirmProvider>
           </RootErrorBoundary>
         </CloudSessionSource>
@@ -2397,7 +2447,7 @@ function WorkspaceModeGate() {
     );
   }
 
-  if (!local) return <BootScreen detail="Opening your workspace." />;
+  if (!local) return <BootScreen />;
   if ("error" in local) {
     return (
       <BootScreen
@@ -2561,55 +2611,6 @@ const styles = createThemedStyles({
     backgroundColor: colors.bgSurface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.borderSubtle,
-  },
-  // Toast — absolutely positioned under the header; floats over content.
-  toastWrap: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    zIndex: 20,
-    elevation: 20,
-    marginHorizontal: spacing.lg,
-  },
-  toastCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radii.md,
-    borderCurve: "continuous",
-    backgroundColor: colors.bgFloating,
-  },
-  toastError: {
-    borderColor: colors.error,
-  },
-  toastInfo: {
-    borderColor: colors.border,
-  },
-  toastText: {
-    flex: 1,
-    color: colors.textPrimary,
-    ...typography.bodyMd,
-  },
-  toastAction: {
-    minHeight: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: spacing.sm,
-  },
-  toastActionText: {
-    ...typography.micro,
-    color: colors.accent,
-    fontWeight: "600",
-  },
-  toastDismiss: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: -spacing.sm,
   },
 
   // Retry and sync surfaces share the same quiet tonal status language.

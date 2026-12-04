@@ -457,6 +457,11 @@ export const markCredentialUsed = mutation({
     if (!credential) {
       throw new Error("Credential not found");
     }
+    // The same gate as resolveAutomationCredential: this mutation is public,
+    // so a credential without cloud access must not record use either.
+    if (cloudAccessEnforced() && !(await ownerHasCloudAccess(ctx, credential.ownerTokenIdentifier))) {
+      throw new Error("Credential not found");
+    }
 
     const now = Date.now();
     if (credentialNeedsUsageWrite(credential.lastUsedAt, now)) {

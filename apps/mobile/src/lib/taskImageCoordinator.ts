@@ -160,6 +160,9 @@ type UploadRecord = Omit<TaskImageManifestEntry, "state"> & {
   generation: number;
   restartAttempt?: boolean;
   phaseStartedAt?: number;
+  /** Prepared outside the draft (`prepareBackground`). Kept off the draft
+   *  list, and off the manifest until a Task claims it. */
+  background?: boolean;
 };
 
 export const MAX_TASK_IMAGE_COUNT = 5 as const;
@@ -337,7 +340,8 @@ function parseManifestEntry(value: unknown): TaskImageManifestEntry | null {
 
 function redactManifest(entries: Iterable<UploadRecord>, visibleUploadIds: string[] = []): TaskImageManifest {
   const persistedEntries = [...entries].filter(
-    (entry): entry is UploadRecord & { state: Exclude<TaskImageState, "preparing"> } => entry.state !== "preparing"
+    (entry): entry is UploadRecord & { state: Exclude<TaskImageState, "preparing"> } =>
+      entry.state !== "preparing" && !(entry.background && !entry.taskId)
   );
   return {
     version: TASK_IMAGE_MANIFEST_VERSION,
@@ -1076,6 +1080,58 @@ export function createTaskImageCoordinator(dependencies: TaskImageCoordinatorDep
       return selectedUploadIds;
     },
 
+    /**
+     * Prepares an image for a Task outside the draft: the images a local
+     * workspace moves to the cloud. The draft never shows it, closing the
+     * draft does not discard it, and it is not kept across launches until a
+     * Task claims it (`associateUploadsWithTask`). Returns its upload id,
+     * ready to save. Throws when the image cannot be prepared.
+     */
+    async prepareBackground(source: AcquiredTaskImageSource): Promise<string> {
+      await ensureHydrated();
+      const uploadId = dependencies.createUploadId();
+      const entry: UploadRecord = {
+        uploadId,
+        state: "preparing",
+        previewUri: source.previewUri,
+        attempt: 0,
+        retryCount: 0,
+        needsReconciliation: false,
+        paused: false,
+        acceptedForUpload: false,
+        generation: 0,
+        background: true,
+      };
+      records.set(uploadId, entry);
+      try {
+        const normalized = await dependencies.normalize(source);
+        const durable = dependencies.sourceStore
+          ? await dependencies.sourceStore.persist(uploadId, normalized)
+          : { sourceKey: undefined, uri: normalized.uri };
+        Object.assign(entry, { normalized, sourceKey: durable.sourceKey, sourceUri: durable.uri });
+        await dependencies.stage({
+          uploadId,
+          encodingClass: normalized.encodingClass,
+          width: normalized.width,
+          height: normalized.height,
+          bytes: normalized.bytes,
+        });
+        if (!records.has(uploadId)) throw new Error("image_discarded");
+        Object.assign(entry, {
+          state: "pending" as const,
+          previewUri: dependencies.sourceStore ? durable.uri : normalized.previewUri,
+          encodingClass: normalized.encodingClass,
+          width: normalized.width,
+          height: normalized.height,
+          bytes: normalized.bytes,
+        });
+        return uploadId;
+      } catch (error) {
+        if (records.has(uploadId)) await removeRecord(entry);
+        throw error;
+      }
+    },
+
     getViewState() {
       const first = visibleUploadIds[0] ? records.get(visibleUploadIds[0]) : undefined;
       return first ? viewState(first) : null;
@@ -1154,6 +1210,11 @@ export function createTaskImageCoordinator(dependencies: TaskImageCoordinatorDep
       });
     },
 
+    /** Resolves once the manifest holds every change made so far. */
+    saveManifest(): Promise<void> {
+      return persist();
+    },
+
     associateUploadsWithTask(taskId: string, uploadIds: string[]) {
       const existing = taskUploadOrder.get(taskId) ?? [];
       const ordered = [...existing, ...uploadIds.filter((uploadId) => !existing.includes(uploadId))];
@@ -1218,8 +1279,13 @@ export function createTaskImageCoordinator(dependencies: TaskImageCoordinatorDep
       return true;
     },
 
-    beginUploadAfterSave() {
+    /** Starts uploading saved images: `uploadIds`, or every pending one. */
+    beginUploadAfterSave(uploadIds?: string[]) {
+      const only = uploadIds ? new Set(uploadIds) : null;
       for (const entry of records.values()) {
+        if (only && !only.has(entry.uploadId)) continue;
+        // A background image uploads once its Task claims it, not with a draft.
+        if (!only && entry.background && !entry.taskId) continue;
         if (entry.state === "pending" && !entry.paused) entry.acceptedForUpload = true;
       }
       void persist();
@@ -1482,7 +1548,7 @@ export function createTaskImageCoordinator(dependencies: TaskImageCoordinatorDep
 
     discard() {
       selectionGeneration += 1;
-      const pending = [...records.values()].filter((entry) => !entry.taskId);
+      const pending = [...records.values()].filter((entry) => !entry.taskId && !entry.background);
       visibleUploadIds = [];
       lastError = undefined;
       void Promise.all(pending.map((entry) => removeRecord(entry))).then(() => void persist());

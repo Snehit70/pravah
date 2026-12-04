@@ -23,6 +23,9 @@ export type SyncRequest =
       nextCheckAt: number;
       /** Checks that came back still pending; sets the backoff. */
       checks: number;
+      /** The session from the request ended, so a check needs the user to
+       *  sign in again. */
+      signedOut?: boolean;
     };
 
 export const SYNC_REQUEST_KEY = "pravah_sync_request_v1";
@@ -39,17 +42,21 @@ type AccessAnswer = { state: CloudAccessState; requestedAt?: number };
 
 /** The server, reached with the signed-in account's token. */
 export type SyncRequestCloud = {
+  /** The account the session belongs to. */
+  email: string;
   requestAccess(): Promise<AccessAnswer>;
   accessState(): Promise<AccessAnswer>;
 };
 
 export type SyncRequestDeps = {
-  /** Signs in to Pravah with Google. Returns the account's email, or null
-   *  when the user backs out. Throws when sign-in fails. */
-  signIn(): Promise<string | null>;
-  /** The server for the signed-in account; null when no token is available
-   *  (offline, or the session ended). */
-  cloud(): Promise<SyncRequestCloud | null>;
+  /** Signs in to Pravah with Google. Uses `account` without asking when the
+   *  phone is signed in to it, so local Gmail and Calendar stay connected;
+   *  otherwise shows the account picker. Returns the account's email, or
+   *  null when the user backs out. Throws when sign-in fails. */
+  signIn(account?: string): Promise<string | null>;
+  /** The server for the signed-in account. "signedOut" when there is no
+   *  session (it ended or expired); null when Pravah cannot be reached. */
+  cloud(): Promise<SyncRequestCloud | "signedOut" | null>;
   /** Ends the Pravah session. Leaves the phone's Google sign-in alone, so
    *  local Gmail and Calendar keep working. */
   signOut(): Promise<void>;
@@ -78,6 +85,7 @@ function parse(value: string | null): SyncRequest {
         requestedAt: typeof parsed.requestedAt === "number" ? parsed.requestedAt : null,
         nextCheckAt: typeof parsed.nextCheckAt === "number" ? parsed.nextCheckAt : 0,
         checks: typeof parsed.checks === "number" ? parsed.checks : 0,
+        ...(parsed.signedOut === true ? { signedOut: true } : {}),
       };
     }
   } catch {
@@ -116,16 +124,20 @@ function fromAnswer(email: string, answer: AccessAnswer, now: number, checks: nu
 }
 
 /**
- * Signs in and asks for sync. Returns the new request, or null when the user
- * backed out of Google sign-in. Throws when sign-in or the request fails;
- * a failed request leaves no session behind.
+ * Signs in and asks for sync, with `account` (the Google account linked on
+ * this phone) when there is one. Returns the new request, or null when the
+ * user backed out of Google sign-in. Throws when sign-in or the request
+ * fails; a failed request leaves no session behind.
  */
-export async function requestSync(deps: SyncRequestDeps): Promise<SyncRequest | null> {
-  const email = await deps.signIn();
+export async function requestSync(
+  deps: SyncRequestDeps,
+  options: { account?: string } = {},
+): Promise<SyncRequest | null> {
+  const email = await deps.signIn(options.account);
   if (!email) return null;
   try {
     const cloud = await deps.cloud();
-    if (!cloud) throw new Error("Could not reach Pravah. Try again.");
+    if (!cloud || cloud === "signedOut") throw new Error("Could not reach Pravah. Try again.");
     const request = fromAnswer(email, await cloud.requestAccess(), deps.now(), 0);
     await save(request);
     return request;
@@ -135,29 +147,83 @@ export async function requestSync(deps: SyncRequestDeps): Promise<SyncRequest | 
   }
 }
 
+/** The account that asked must be the one that checks or syncs. */
+export function sameAccount(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 /**
  * Asks the server whether a pending request was approved. Skips the call
  * until the backoff allows it, unless `force` (the user tapped "Check now").
- * A failed call counts as an unanswered check.
+ * A failed call counts as an unanswered check. When the session has ended,
+ * a forced check signs in again with the account that asked; an automatic
+ * one marks the request `signedOut`.
  */
-export async function checkSyncRequest(deps: SyncRequestDeps, options: { force?: boolean } = {}): Promise<SyncRequest> {
+export function checkSyncRequest(deps: SyncRequestDeps, options: { force?: boolean } = {}): Promise<SyncRequest> {
+  // One check at a time. "Check now" opens Google sign-in, and returning
+  // from it brings the app to the foreground, which starts a check.
+  const run = checking.then(() => checkOnce(deps, options));
+  checking = run.catch(() => undefined);
+  return run;
+}
+
+let checking: Promise<unknown> = Promise.resolve();
+
+async function checkOnce(deps: SyncRequestDeps, options: { force?: boolean }): Promise<SyncRequest> {
   const current = await loadSyncRequest();
   if (current.status !== "pending") return current;
   const now = deps.now();
   if (!options.force && now < current.nextCheckAt) return current;
   const checks = current.checks + 1;
+  const reach = async () => {
+    const cloud = await deps.cloud().catch(() => null);
+    // A session left by another account (a sign-in that stopped before its
+    // account was checked) must not answer for this request.
+    if (cloud && cloud !== "signedOut" && !sameAccount(cloud.email, current.email)) {
+      await deps.signOut().catch(() => undefined);
+      return "signedOut" as const;
+    }
+    return cloud;
+  };
+  let cloud = await reach();
+  let signedInAgain = false;
+  if (cloud === "signedOut" && options.force) {
+    const email = await deps.signIn(current.email);
+    if (!email) {
+      // The user backed out; the request still needs a sign-in.
+      const latest = state.loaded ? state.request : current;
+      if (latest.status !== "pending") return latest;
+      const next: SyncRequest = { ...latest, signedOut: true };
+      await save(next);
+      return next;
+    }
+    if (!sameAccount(email, current.email)) {
+      await deps.signOut().catch(() => undefined);
+      throw new Error(`Sign in with ${current.email}, the account that asked.`);
+    }
+    signedInAgain = true;
+    cloud = await reach();
+  }
   let answer: AccessAnswer | null = null;
-  try {
-    answer = await (await deps.cloud())?.accessState() ?? null;
-  } catch {
-    answer = null;
+  if (cloud && cloud !== "signedOut") {
+    try {
+      answer = await cloud.accessState();
+    } catch {
+      answer = null;
+    }
   }
   // The user may have cancelled while the call was in flight.
   const latest = state.loaded ? state.request : current;
   if (latest.status !== "pending") return latest;
-  const next = answer
+  const next: SyncRequest = answer
     ? fromAnswer(current.email, answer, now, checks)
-    : { ...current, nextCheckAt: now + checkDelay(checks), checks };
+    : {
+        ...current,
+        nextCheckAt: now + checkDelay(checks),
+        checks,
+        // Unreachable says nothing about the session; keep what was known.
+        signedOut: cloud === "signedOut" ? true : cloud || signedInAgain ? undefined : current.signedOut,
+      };
   if (next.status === "none") await deps.signOut().catch(() => undefined);
   await save(next);
   return next;
@@ -170,6 +236,15 @@ export async function cancelSyncRequest(deps: Pick<SyncRequestDeps, "signOut">):
   if (current.status === "none") return;
   await save({ status: "none" });
   await deps.signOut().catch(() => undefined);
+}
+
+/** The server turned the upload away: approval was taken back. The request
+ *  goes back to pending and is checked again at once, so Account shows what
+ *  the server says now. */
+export async function reopenSyncRequest(now: number): Promise<void> {
+  const current = await loadSyncRequest();
+  if (current.status !== "approved") return;
+  await save({ ...current, status: "pending", nextCheckAt: now, checks: 0 });
 }
 
 /** The upload finished and the app is moving to the cloud: the request is
@@ -187,6 +262,7 @@ export function resetSyncRequest() {
 export function resetSyncRequestForTests() {
   state = { loaded: false };
   loading = null;
+  checking = Promise.resolve();
 }
 
 function subscribe(listener: () => void) {

@@ -6,12 +6,15 @@
  * subtle marker. Reflective, not a scoreboard — the bar is information about
  * how close you are, not a target to grind.
  *
+ * Each row opens its goal, and the "+N more" footer opens the Goals tab, so an
+ * overdue goal is one tap from the tasks that would move it.
+ *
  * Progress ratios come from lib/goalProgress (shared with GoalsScreen), so the
  * two surfaces never disagree.
  */
 
 import { useEffect } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -20,6 +23,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 import type { GoalProgressRow } from "../lib/goalProgress";
+import { ChevronRightIcon } from "./UiIcons";
 import { colors, motion, radii, spacing, typography } from "../theme/tokens";
 import { createThemedStyles } from "../theme/themeRuntime";
 
@@ -29,6 +33,10 @@ type Props = {
   todayKey: string;
   /** Goals in motion beyond the ones shown, summarised as a footer. */
   moreCount?: number;
+  /** Opens one goal. Absent, rows are read-only. */
+  onOpenGoal?: (goalId: string) => void;
+  /** Opens the Goals tab from the "+N more" footer. */
+  onOpenGoals?: () => void;
 };
 
 type Urgency = "overdue" | "soon" | null;
@@ -48,23 +56,53 @@ function dayDiff(fromKey: string, toKey: string): number {
   return Math.round((b - a) / (1000 * 60 * 60 * 24));
 }
 
-export function GoalsProgress({ rows, todayKey, moreCount = 0 }: Props) {
+export function GoalsProgress({
+  rows,
+  todayKey,
+  moreCount = 0,
+  onOpenGoal,
+  onOpenGoals,
+}: Props) {
   if (rows.length === 0) return null;
   return (
     <View style={styles.list}>
       {rows.map((row) => (
-        <GoalRow key={row.goal.id} row={row} urgency={urgencyFor(row.goal.deadline, todayKey)} />
+        <GoalRow
+          key={row.goal.id}
+          row={row}
+          urgency={urgencyFor(row.goal.deadline, todayKey)}
+          onPress={onOpenGoal ? () => onOpenGoal(row.goal.id) : undefined}
+        />
       ))}
       {moreCount > 0 ? (
-        <Text style={styles.moreText}>
-          +{moreCount} more in Goals
-        </Text>
+        <Pressable
+          onPress={onOpenGoals}
+          disabled={!onOpenGoals}
+          accessibilityRole="button"
+          accessibilityLabel={`${moreCount} more ${moreCount === 1 ? "goal" : "goals"}. Open Goals.`}
+          style={({ pressed }) => [styles.moreRow, pressed && styles.pressed]}
+        >
+          <Text style={styles.moreText}>
+            {moreCount} more in Goals
+          </Text>
+          {onOpenGoals ? (
+            <ChevronRightIcon color={colors.textMuted} size={15} strokeWidth={1.8} />
+          ) : null}
+        </Pressable>
       ) : null}
     </View>
   );
 }
 
-function GoalRow({ row, urgency }: { row: GoalProgressRow; urgency: Urgency }) {
+function GoalRow({
+  row,
+  urgency,
+  onPress,
+}: {
+  row: GoalProgressRow;
+  urgency: Urgency;
+  onPress?: () => void;
+}) {
   const reducedMotion = useReducedMotion();
   const fill = useSharedValue(reducedMotion ? row.ratio : 0);
   useEffect(() => {
@@ -83,14 +121,17 @@ function GoalRow({ row, urgency }: { row: GoalProgressRow; urgency: Urgency }) {
   const fillStyle = useAnimatedStyle(() => ({ width: `${Math.round(fill.value * 100)}%` }));
 
   return (
-    <View
-      style={styles.row}
+    <Pressable
+      onPress={onPress}
+      disabled={!onPress}
+      style={({ pressed }) => [styles.row, pressed && onPress && styles.pressed]}
       accessible
-      accessibilityRole="progressbar"
+      accessibilityRole={onPress ? "button" : "progressbar"}
       accessibilityValue={{ now: row.done, min: 0, max: row.total }}
       accessibilityLabel={`${row.goal.text}, ${row.done} of ${row.total} tasks done${
         urgency === "overdue" ? ", overdue" : urgency === "soon" ? ", due soon" : ""
       }`}
+      accessibilityHint={onPress ? "Opens the goal." : undefined}
     >
       <View style={styles.rowHeader}>
         <Text style={styles.goalTitle} numberOfLines={1}>
@@ -105,6 +146,9 @@ function GoalRow({ row, urgency }: { row: GoalProgressRow; urgency: Urgency }) {
           <Text style={styles.count}>
             {row.done}/{row.total}
           </Text>
+          {onPress ? (
+            <ChevronRightIcon color={colors.textMuted} size={15} strokeWidth={1.8} />
+          ) : null}
         </View>
       </View>
       <View style={styles.track} importantForAccessibility="no-hide-descendants">
@@ -114,7 +158,7 @@ function GoalRow({ row, urgency }: { row: GoalProgressRow; urgency: Urgency }) {
           style={[styles.fill, { width: `${row.ratio * 100}%` }, fillStyle]}
         />
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -122,7 +166,8 @@ const styles = createThemedStyles({
   list: {
     marginHorizontal: spacing.lg,
     padding: spacing.md,
-    borderRadius: radii.lg,
+    borderRadius: radii.xl,
+    borderCurve: "continuous",
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     backgroundColor: colors.bgCard,
@@ -130,6 +175,9 @@ const styles = createThemedStyles({
   },
   row: {
     gap: spacing.xs,
+  },
+  pressed: {
+    opacity: 0.68,
   },
   rowHeader: {
     flexDirection: "row",
@@ -170,10 +218,15 @@ const styles = createThemedStyles({
     borderRadius: radii.full,
     backgroundColor: colors.accent,
   },
+  moreRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+    minHeight: 36,
+  },
   moreText: {
-    ...typography.micro,
-    color: colors.textMuted,
-    textAlign: "center",
-    paddingTop: spacing.xs,
+    ...typography.bodyMd,
+    color: colors.textSecondary,
   },
 });
