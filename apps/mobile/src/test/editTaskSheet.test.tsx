@@ -169,11 +169,11 @@ vi.mock("react-native", () => {
 vi.mock("react-native-gesture-handler", () => {
   const gesture = () => {
     const value: Record<string, unknown> = {};
-    for (const method of ["onUpdate", "onEnd", "onStart", "onFinalize", "numberOfTaps", "enabled", "activeOffsetX", "failOffsetY", "minDistance", "activateAfterLongPress"]) value[method] = () => value;
+    for (const method of ["onUpdate", "onEnd", "onStart", "onFinalize", "numberOfTaps", "enabled", "activeOffsetX", "failOffsetY", "minDistance", "activateAfterLongPress", "runOnJS"]) value[method] = () => value;
     return value;
   };
   return {
-    Gesture: { Pan: gesture, Pinch: gesture, Tap: gesture, Simultaneous: (...gestures: unknown[]) => gestures[0] ?? gesture(), Exclusive: (...gestures: unknown[]) => gestures[0] ?? gesture() },
+    Gesture: { Pan: gesture, Pinch: gesture, Tap: gesture, Simultaneous: (...gestures: unknown[]) => gestures[0] ?? gesture(), Exclusive: (...gestures: unknown[]) => gestures[0] ?? gesture(), Race: (...gestures: unknown[]) => gestures[0] ?? gesture() },
     GestureDetector: ({ children }: { children?: React.ReactNode }) => React.createElement("div", {}, children),
     GestureHandlerRootView: ({ children }: { children?: React.ReactNode }) => React.createElement("div", {}, children),
   };
@@ -189,6 +189,7 @@ vi.mock("react-native-reanimated", () => ({
 }));
 
 vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: () => false,
   KeyboardAvoidingView: ({
     children,
     behavior,
@@ -236,6 +237,7 @@ vi.mock("../components/UiIcons", () => {
     CalendarIcon: icon("calendar"),
     AlertCircleIcon: icon("alert-circle"),
     CheckIcon: icon("check"),
+    ChevronDownIcon: icon("chevron-down"),
     ChevronLeftIcon: icon("chevron-left"),
     ChevronRightIcon: icon("chevron-right"),
     ClockIcon: icon("clock"),
@@ -328,10 +330,6 @@ vi.mock("../hooks/useReducedMotion", () => ({
 
 vi.mock("../components/ThemedDatePicker", () => ({
   ThemedDatePicker: () => React.createElement("div", { "data-testid": "date-picker" }),
-}));
-
-vi.mock("../components/ThemedTimePicker", () => ({
-  ThemedTimePicker: () => React.createElement("div", { "data-testid": "time-picker" }),
 }));
 
 import { EditTaskSheet, type EditTaskSheetRef } from "../components/EditTaskSheet";
@@ -505,6 +503,46 @@ describe("EditTaskSheet compact workbench", () => {
         time: null,
       }));
     });
+  });
+
+  it("reviews an exact time before saving it with the task's date", async () => {
+    const { ref, onSave } = setup();
+    await open(ref);
+
+    fireEvent.click(screen.getByLabelText(/^When,/));
+    fireEvent.click(screen.getByLabelText(/^Add time,/));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Use time" }).disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Hour"), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText("Minute"), { target: { value: "60" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Use time" }).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Minute"), { target: { value: "37" } });
+    fireEvent.click(screen.getByRole("button", { name: "PM" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use 2:37 PM" }));
+
+    expect(screen.getByLabelText(/^When, .+ · 2:37 PM$/)).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ deadline: timelineTask.deadline, time: "14:37" }));
+  });
+
+  it("cancels an inline time edit and can remove the time without clearing the date", async () => {
+    const { ref, onSave } = setup();
+    await open(ref, { ...timelineTask, time: "14:37" });
+    fireEvent.click(screen.getByLabelText(/^When,/));
+    fireEvent.click(screen.getByLabelText("Time, 2:37 PM"));
+    expect(screen.getByLabelText<HTMLInputElement>("Minute").value).toBe("37");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove time" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("Time, 2:37 PM"));
+    expect(screen.getByLabelText<HTMLInputElement>("Minute").value).toBe("37");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove time" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use date only" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ deadline: timelineTask.deadline, time: null }));
   });
 
   it("protects dirty edits on backdrop dismissal", async () => {
