@@ -12,7 +12,7 @@ import Svg, {
   Stop,
 } from "react-native-svg";
 import GLASS_P_IMAGE from "../assets/images/glass-p.png";
-import { GLASS_P, P_CENTER_X } from "./AuthGlassLight";
+import { GLASS_P, P_CENTER_X } from "../lib/glassMarkGeometry";
 
 const AnimatedRect = Animated.createAnimatedComponent(Rect);
 const AnimatedEllipse = Animated.createAnimatedComponent(Ellipse);

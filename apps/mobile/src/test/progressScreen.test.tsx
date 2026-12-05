@@ -269,6 +269,10 @@ describe("Progress screen", () => {
     task("one", "Ship redesign", Date.now()),
     task("two", "Write release notes", Date.now() - 1000),
   ];
+  const rhythmCompletions = [
+    ...completed,
+    task("three", "Review feedback", Date.now() - 3_600_000),
+  ];
 
   it("uses a structural page skeleton during an empty initial load", () => {
     render(
@@ -358,7 +362,7 @@ describe("Progress screen", () => {
   });
 
   it("toggles the rhythm metric between weekday and hour", async () => {
-    renderScreen(completed);
+    renderScreen(rhythmCompletions);
     // Both metrics live behind one full-width chart now, not side-by-side panels.
     fireEvent.click(await screen.findByRole("button", { name: "Focus by hour" }));
     expect(
@@ -377,7 +381,7 @@ describe("Progress screen", () => {
   });
 
   it("toggles the rhythm chart shape independently of the metric", async () => {
-    renderScreen(completed);
+    renderScreen(rhythmCompletions);
     fireEvent.click(await screen.findByRole("button", { name: /show as a line/i }));
     expect(
       screen.getByRole("button", { name: /show as a line/i }).getAttribute("aria-pressed"),
@@ -386,6 +390,7 @@ describe("Progress screen", () => {
     // A chosen shape sticks across a metric switch; only the untouched default
     // is per-metric.
     fireEvent.click(screen.getByRole("button", { name: "Focus by hour" }));
+    fireEvent.click(screen.getByRole("button", { name: "When you finish" }));
     expect(
       screen.getByRole("button", { name: /show as a line/i }).getAttribute("aria-pressed"),
     ).toBe("true");
@@ -394,7 +399,7 @@ describe("Progress screen", () => {
   it("opens searchable full-screen completion history", () => {
     renderScreen(completed);
     fireEvent.click(screen.getByRole("button", { name: /view completion history/i }));
-    expect(screen.getByText("Completion history")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Completion history" })).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText("Search completed tasks"), {
       target: { value: "release" },

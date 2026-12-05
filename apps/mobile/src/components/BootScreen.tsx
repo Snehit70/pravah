@@ -15,7 +15,7 @@ import { colors, radii, spacing, typography } from "../theme/tokens";
 import { getThemeRuntimeSnapshot } from "../theme/themeRuntime";
 import { createThemedStyles } from "../theme/themeRuntime";
 import { useReducedMotion } from "../hooks/useReducedMotion";
-import { useTiltLight } from "./AuthGlassLight";
+import { useTiltLight } from "../hooks/useTiltLight";
 import { GlassMark } from "./GlassMark";
 import { GlassWordmark } from "./GlassWordmark";
 import { GridBackground } from "./GridBackground";

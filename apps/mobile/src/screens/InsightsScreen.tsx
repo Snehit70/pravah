@@ -423,7 +423,7 @@ export function InsightsScreen({
                   height={22}
                   color={colors.textSecondary}
                 />
-                <Text style={styles.historyTitle}>Completion history</Text>
+                <Text accessibilityRole="header" style={styles.historyTitle}>Completion history</Text>
               </View>
               <Text style={styles.historyCount}>
                 {historyTasks.length} {historyTasks.length === 1 ? "task" : "tasks"}
