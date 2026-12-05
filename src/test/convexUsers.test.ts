@@ -271,7 +271,7 @@ describe("convex/users getAccessState", () => {
 
     const result = await getAccessStateHandler(createIdentityCtx(db), {});
 
-    expect(result).toEqual({ state: "pending", requestedAt: 42 });
+    expect(result).toEqual({ state: "pending", requestedAt: 42, enforced: false });
     expect(db.patch).not.toHaveBeenCalled();
     expect(db.insert).not.toHaveBeenCalled();
   });
@@ -281,6 +281,6 @@ describe("convex/users getAccessState", () => {
 
     const result = await getAccessStateHandler(createIdentityCtx(db), {});
 
-    expect(result).toEqual({ state: "none", requestedAt: undefined });
+    expect(result).toEqual({ state: "none", requestedAt: undefined, enforced: false });
   });
 });
