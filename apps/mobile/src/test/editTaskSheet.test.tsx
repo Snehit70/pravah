@@ -23,7 +23,15 @@ const {
 
 vi.mock("../components/ScrollViewWithScrollbar", async () => {
   const { ScrollView } = await import("react-native");
-  return { ScrollViewWithScrollbar: ScrollView };
+  return {
+    ScrollViewWithScrollbar: React.forwardRef(function MockScrollbar(
+      props: React.ComponentProps<typeof ScrollView>,
+      ref,
+    ) {
+      React.useImperativeHandle(ref, () => ({ scrollToEnd: () => undefined }));
+      return <ScrollView {...props} />;
+    }),
+  };
 });
 
 vi.mock("../components/TaskImagePasteInput", async () => {
@@ -329,7 +337,9 @@ vi.mock("../hooks/useReducedMotion", () => ({
 }));
 
 vi.mock("../components/ThemedDatePicker", () => ({
-  ThemedDatePicker: () => React.createElement("div", { "data-testid": "date-picker" }),
+  ThemedDatePicker: ({ onSelect, onClose }: { onSelect: (value: string) => void; onClose: () => void }) => (
+    <button onClick={() => { onSelect("2030-12-15"); onClose(); }}>Choose December 15</button>
+  ),
 }));
 
 import { EditTaskSheet, type EditTaskSheetRef } from "../components/EditTaskSheet";
@@ -543,6 +553,22 @@ describe("EditTaskSheet compact workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use date only" }));
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ deadline: timelineTask.deadline, time: null }));
+  });
+
+  it("opens the time editor after selecting a calendar date and can keep the current time", async () => {
+    const { ref, onSave } = setup();
+    await open(ref, { ...timelineTask, time: "14:37" });
+
+    fireEvent.click(screen.getByLabelText(/^When,/));
+    fireEvent.click(screen.getByLabelText(/^Pick a date/));
+    fireEvent.click(screen.getByRole("button", { name: "Choose December 15" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Minute").value).toBe("37");
+    fireEvent.change(screen.getByLabelText("Minute"), { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: "Keep current time" }));
+
+    expect(onSave).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ deadline: "2030-12-15", time: "14:37" }));
   });
 
   it("protects dirty edits on backdrop dismissal", async () => {

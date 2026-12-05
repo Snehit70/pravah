@@ -16,11 +16,10 @@ import {
   StyleSheet,
   Text,
   View,
-  type ScrollView,
 } from "react-native";
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { haptic } from "../lib/haptic";
@@ -40,6 +39,7 @@ import { useGoals } from "../hooks/useGoals";
 import { goalLinksStore } from "../lib/goalLinks";
 import { useGoalMutations } from "../hooks/useGoalMutations";
 import { useReducedMotion } from "../hooks/useReducedMotion";
+import { useScheduleTimeEditor } from "../hooks/useScheduleTimeEditor";
 import { ThemedDatePicker } from "./ThemedDatePicker";
 import { InlineScheduleTime } from "./InlineScheduleTime";
 import {
@@ -57,7 +57,6 @@ import NavGoalsAsset from "../assets/icons/nav-goals.svg";
 import NavInboxAsset from "../assets/icons/nav-inbox.svg";
 import { SearchField } from "./SearchField";
 import { addDays, dateLabel, getLocalDateString, humanDate, toIsoDate } from "../lib/dates";
-import { openTimeDraft, readTimeDraft, type ScheduleTimeDraft } from "../lib/schedule-time";
 import { TaskImageFilmstrip, type TaskImageRetryState } from "./TaskImageFilmstrip";
 import type { AcquiredTaskImageSource, TaskImageCoordinator, TaskImageSourceKind } from "../lib/taskImageCoordinator";
 import { TaskImagePasteInput } from "./TaskImagePasteInput";
@@ -308,32 +307,16 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
     const [goalQuery, setGoalQuery] = useState("");
     const [overflowOpen, setOverflowOpen] = useState(false);
     const [showDatePicker, setShowDatePicker] = useState(false);
-    const [timeDraft, setTimeDraft] = useState<ScheduleTimeDraft | null>(null);
-    const whenScroll = useRef<ScrollView>(null);
-    const keyboardVisible = useKeyboardState((keyboard) => keyboard.isVisible);
-    const isEditingTime = timeDraft !== null;
-    const timeKeyboardVisible = mode === "when" && isEditingTime && keyboardVisible;
-    const editedTime = timeDraft && readTimeDraft(timeDraft);
-
-    const revealTimeFields = useCallback(() => {
-      if (timeKeyboardVisible) whenScroll.current?.scrollToEnd({ animated: false });
-    }, [timeKeyboardVisible]);
-
-    useEffect(revealTimeFields, [revealTimeFields]);
-
-    const cancelTimeEdit = useCallback(() => {
-      Keyboard.dismiss();
-      setTimeDraft(null);
-    }, []);
-
-    const updateTimeDraft = useCallback((next: ScheduleTimeDraft) => {
-      setTimeDraft((previous) => {
-        if (!previous || (previous.hour === next.hour && previous.minute === next.minute && previous.period === next.period)) {
-          return previous;
-        }
-        return next;
-      });
-    }, []);
+    const {
+      timeDraft, isEditingTime, isPickingTimeAfterDate, timeKeyboardVisible, editedTime, canApplyTime, applyTimeLabel,
+      dismissTimeLabel, whenScroll, revealTimeFields, beginTimeEdit, beginTimeEditAfterDate, resetTimeEdit,
+      cancelTimeEdit, updateTimeDraft,
+    } = useScheduleTimeEditor(time, mode === "when");
+    const returnFromSchedule = useCallback(() => {
+      cancelTimeEdit();
+      setMode("inspector");
+    }, [cancelTimeEdit]);
+    const dismissTimeEdit = isPickingTimeAfterDate ? returnFromSchedule : cancelTimeEdit;
     const imageMutationQueue = useRef<Promise<void>>(Promise.resolve());
     const imageRevision = useRef<number | undefined>(undefined);
     const [screenTransition] = useState(() => new Animated.Value(1));
@@ -434,12 +417,12 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
         setGoalQuery("");
         setOverflowOpen(false);
         setShowDatePicker(false);
-        setTimeDraft(null);
+        resetTimeEdit();
         imageMutationQueue.current = Promise.resolve();
         imageRevision.current = undefined;
         if (notify) onSheetChange?.(false);
       },
-      [onSheetChange],
+      [onSheetChange, resetTimeEdit],
     );
 
     const hasUnsavedChanges = useMemo(() => {
@@ -584,7 +567,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
 
     const requestClose = useCallback(async () => {
       if (isEditingTime) {
-        cancelTimeEdit();
+        dismissTimeEdit();
         return;
       }
       if (mode !== "inspector") {
@@ -605,7 +588,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
         destructive: true,
       });
       if (discard) closeModal();
-    }, [cancelTimeEdit, closeModal, confirm, hasUnsavedChanges, initialDraft?.title, isEditingTime, mode, title]);
+    }, [closeModal, confirm, dismissTimeEdit, hasUnsavedChanges, initialDraft?.title, isEditingTime, mode, title]);
     useImperativeHandle(
       ref,
       () => ({
@@ -648,7 +631,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
             setSaving(false);
             setError(null);
             setMode("inspector");
-            setTimeDraft(null);
+            resetTimeEdit();
             setTitleEditing(false);
             setNotesEditing(false);
             setGoalQuery("");
@@ -660,7 +643,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
         },
         close: () => {
           if (isEditingTime) {
-            cancelTimeEdit();
+            dismissTimeEdit();
             return;
           }
           openSeqRef.current += 1;
@@ -669,7 +652,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
           void requestClose();
         },
       }),
-      [cancelTimeEdit, isEditingTime, onSheetChange, requestClose],
+      [dismissTimeEdit, isEditingTime, onSheetChange, requestClose, resetTimeEdit],
     );
 
     const handleSave = useCallback(async () => {
@@ -803,13 +786,16 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
     }, [closeModal, confirm, onDelete, taskId, title]);
 
     const chooseDeadline = useCallback((value: string) => {
-      cancelTimeEdit();
       setDeadline(value);
-      if (!value) setTime("");
       setError(null);
-      setMode("inspector");
+      if (value) {
+        beginTimeEditAfterDate();
+      } else {
+        setTime("");
+        returnFromSchedule();
+      }
       haptic.selection();
-    }, [cancelTimeEdit]);
+    }, [beginTimeEditAfterDate, returnFromSchedule]);
 
     const completed = taskState === "completed";
     const planningWhen = whenLabel(deadline, time);
@@ -877,7 +863,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
               Keyboard.dismiss();
             })}
             accessibilityRole="button"
-            accessibilityLabel={onBack ? "Cancel time edit" : "Back to task inspector"}
+            accessibilityLabel={onBack && !isPickingTimeAfterDate ? "Cancel time edit" : "Back to task inspector"}
             hitSlop={12}
             style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
           >
@@ -899,7 +885,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
       ];
       return (
         <>
-          {renderPickerHeader("When", timeDraft ? cancelTimeEdit : undefined)}
+          {renderPickerHeader("When", timeDraft ? dismissTimeEdit : undefined)}
           <ScrollViewWithScrollbar
             ref={whenScroll}
             contentContainerStyle={[styles.pickerContent, timeDraft && styles.inlinePickerContent]}
@@ -944,7 +930,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
                     label={time ? "Time" : "Add time"}
                     value={time ? formatTime12h(time) : ""}
                     expandable
-                    onPress={() => setTimeDraft(openTimeDraft(time))}
+                    onPress={beginTimeEdit}
                   />
                 )}
                 {!timeKeyboardVisible ? (
@@ -1307,16 +1293,14 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
     const renderFooter = () => {
       if (!taskId) return null;
       if (mode === "when" && timeDraft) {
-        const canApplyTime = editedTime !== null && Boolean(editedTime || time);
-        const applyLabel = editedTime ? `Use ${formatTime12h(editedTime)}` : time && editedTime === "" ? "Use date only" : "Use time";
         return (
           <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
             <Pressable
               accessibilityRole="button"
-              onPress={cancelTimeEdit}
+              onPress={dismissTimeEdit}
               style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
             >
-              <Text style={styles.secondaryButtonText}>Cancel</Text>
+              <Text style={styles.secondaryButtonText}>{dismissTimeLabel}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -1327,12 +1311,11 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
                 haptic.selection();
                 setTime(editedTime);
                 setError(null);
-                cancelTimeEdit();
-                setMode("inspector");
+                returnFromSchedule();
               }}
               style={({ pressed }) => [styles.primaryButton, !canApplyTime && styles.primaryButtonDisabled, pressed && styles.pressed]}
             >
-              <Text style={[styles.primaryButtonText, !canApplyTime && styles.primaryButtonTextDisabled]}>{applyLabel}</Text>
+              <Text style={[styles.primaryButtonText, !canApplyTime && styles.primaryButtonTextDisabled]}>{applyTimeLabel}</Text>
             </Pressable>
           </View>
         );
