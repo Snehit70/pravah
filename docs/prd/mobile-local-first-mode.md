@@ -115,7 +115,7 @@ As built (slice 6):
 - Cloud-only queries are skipped in local mode: images and the image budget, Google accounts, automation credentials, release control (`useMobileRelease`). Local mode gets no release notes or minimum-runtime gate; OTA checks still run.
 - Settings: CLI and Sync are dimmed in the list and blurred behind "Sync to unlock"; Account shows "On this device". Danger Zone deletes the database file and returns to the sign-in screen.
 - The widget completes tasks through the local runtime when the mode is `local`.
-- "Use without an account" shows only in dev builds or with `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1` until slice 10.
+- "Use without an account" first shipped behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1`. Slice 14 removed the flag, so every build shows it.
 
 ### 5. Request → approve → upload
 - Settings → Account → "Request sync" → Google sign-in (better-auth) → `users.requestCloudAccess`. **Pending users do not run `users.store`/`claimLegacyData` or any cloud data subscription.**
@@ -199,6 +199,23 @@ As built (slice 8, `localGoogleOverrides.ts`, `deviceGoogle.ts`):
 
 As built (slice 13, `CloudAccessGate.tsx`): `App.tsx` puts the gate between sign-in and the workspace. It reads `users.getAccessState` and lets everyone through while `enforced` is false. Once enforced, an account without access sees "Cloud access needed" with "Ask for access" (`requestCloudAccess`) and "Sign out", or "Access pending" after asking. The state is a live query, so approval opens the workspace without a reload. The workspace chunk starts downloading while the check is in flight, so the check adds no wait of its own. Demo mode answers approved.
 
+As built (slice 14, mobile):
+- The sign-in screen offers "Use without an account" in every build.
+- The cloud tree holds the workspace behind `CloudAccessGate.tsx`, which reads `users.getAccessState`. While `enforced` is false everyone passes. Once enforced, an unapproved account sees a boot screen in place of the workspace: "Cloud access needed" with "Ask for access", "Use on this phone instead" and "Sign out", or "Access pending" with "Use on this phone instead" and "Sign out". "Use on this phone instead" signs out and opens a local workspace. A failed action shows its error on the screen, and the actions stay disabled while one runs.
+- The gate sits outside the workspace's error boundary, so a "no" replaces the workspace even after its queries have thrown. A session restored at launch opens at once, as before (it may be offline). The last "no" is kept per account (`cloudAccessHint.ts`), so the next launch shows the access screen straight away. A sign-in made during this run waits up to 8 seconds for the answer. Approval mounts a fresh workspace, which runs its bootstrap.
+- Settings is a full-screen modal, so it renders the app toast itself (`AppToast.tsx`).
+- "Request sync" asks with the Google account already linked on the phone, through a silent sign-in, so Gmail and Calendar stay connected. With no linked account, or when the phone is signed in to another one, it shows the account picker. To ask with another account, the user unlinks the linked one first.
+- A `cloud_access_required` bootstrap error raises no toast, since the boot screen already says why (`cloudAccess.ts`).
+- A sync request tells an ended session from an unreachable server (`cloudSession` in `syncRequestCloud.ts`). Offline, nothing signs in or out. When the session ended, "Start sync" and "Check now" sign in again with the account on the request and refuse any other. An automatic check only marks the request signed out, and Account says so.
+- Images moved after cutover stage outside the Add Task draft (`prepareBackground`), so an open draft can neither discard nor claim them.
+- Sign-out, leaving from the access screen and the cutover clear the Goals and goal-link caches (`forgetGoalCaches`). Otherwise the next workspace imported the old one's Goals, or read links that named local Task ids.
+- `automation.markCredentialUsed` checks cloud access like `resolveAutomationCredential`.
+- A session must belong to the account on the request. A check or "Start sync" that finds another account's session ends it and treats the request as signed out. Checks run one at a time, so the foreground check that follows Google sign-in waits for "Check now".
+- When the upload is turned away because approval was withdrawn, the request goes back to pending and is checked again.
+- A moved image is in the manifest before the move queue forgets it, so a restart finishes the upload.
+- "Use without an account" clears the Goals caches too: an expired cloud session never signs out, which is where they were cleared. Sign-out clears them after the session ends, so a live query cannot write them back.
+- Owner runbook, before the flip in §7: raise `minimumRuntime` to the runtime that carries this slice with the "Mobile minimum runtime" workflow (`.github/workflows/mobile-minimum-runtime.yml`), so older installs update instead of meeting a gated server.
+
 ## Feature Matrix (local mode)
 
 | Feature | Local mode |
@@ -235,7 +252,7 @@ As built (slice 13, `CloudAccessGate.tsx`): `App.tsx` puts the gate between sign
 3. **Convex-only seam.** `PravahStore` extracted from `App.tsx` and the hooks, with no behavior change. Existing tests and Maestro pass unchanged.
 4. **Local runtime.** `LocalDatabase` and `LocalRuntime` run the `tasks`, `goals`, `goalProgress` and `overdueReflow` functions on the device, with parity tests against `convex-test` (§2). Not wired into the app yet.
 5. **`LocalStore` behind a dev flag.** Store hooks over the runtime, SQLite persistence for every commit, purge of expired cancelled tasks on open, forward-safe migrations. The flag is `EXPO_PUBLIC_PRAVAH_LOCAL_STORE=1` in a dev build: tasks and goals come from the device, and every function the device cannot run still goes to Convex (`withCloudFallback`). Release builds ignore it. Real local mode (slice 6) has no fallback.
-6. **Local boot and de-gating.** The stored mode, the login button with the reinstall guard, the mode gate with no Convex provider in local mode, the widget headless path, the snapshot guard, export, Danger Zone, locked-feature blur. Behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1`.
+6. **Local boot and de-gating.** The stored mode, the login button with the reinstall guard, the mode gate with no Convex provider in local mode, the widget headless path, the snapshot guard, export, Danger Zone, locked-feature blur. Behind `__DEV__` or `EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1` until slice 14.
 7. **Local images.** The image functions run on the device, with local overrides for the four provider actions. Images keep working in local mode with nothing sent anywhere.
 8. **Local Gmail/Calendar (on-device).** The Google functions run on the device with the phone's Google sign-in as their token source. One account, linked on the phone; Settings → Sync unlocked in local mode.
 9. **Request sync.** Settings → Account in local mode: sign in, request, pending with foreground checks and backoff, cancel, approved. No upload yet.

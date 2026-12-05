@@ -20,6 +20,18 @@ type UseWorkspaceSnapshotOptions = {
   scheduledScopeEnd?: string;
 };
 
+/** Deletes the stored snapshot. For sign-out paths that run while no
+ *  workspace is mounted, such as the cloud access screen. */
+export async function removeWorkspaceSnapshot() {
+  try {
+    await retryQueueStorage.removeItem(WORKSPACE_SNAPSHOT_STORAGE_KEY);
+  } catch (error) {
+    mobileLogger.warn("workspace_snapshot_clear_failed", {
+      errorType: classifyError(error),
+    });
+  }
+}
+
 export function useWorkspaceSnapshot({
   canHydrate,
   shouldPersist,
@@ -108,13 +120,7 @@ export function useWorkspaceSnapshot({
     clearTokenRef.current += 1;
     setSnapshot(null);
     latestSnapshotRef.current = null;
-    try {
-      await retryQueueStorage.removeItem(WORKSPACE_SNAPSHOT_STORAGE_KEY);
-    } catch (error) {
-      mobileLogger.warn("workspace_snapshot_clear_failed", {
-        errorType: classifyError(error),
-      });
-    }
+    await removeWorkspaceSnapshot();
   }, []);
 
   return {

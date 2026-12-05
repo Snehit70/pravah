@@ -19,6 +19,7 @@ import { ScrollViewWithScrollbar } from "../components/ScrollViewWithScrollbar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import NavGoalsAsset from "../assets/icons/nav-goals.svg";
+import GoalsSummitArt from "../assets/icons/empty-goals-summit.svg";
 import { haptic } from "../lib/haptic";
 import { shortDate, toIsoDate } from "../lib/dates";
 import Animated, {
@@ -945,11 +946,15 @@ export function GoalsScreen({
 
   const emptyBlock = (
     <Animated.View entering={reducedMotion ? undefined : FadeIn.duration(400)} style={styles.emptyWrap}>
-      <View style={styles.emptyIconWrap}>
-        <GoalIcon color={colors.textSecondary} size={28} />
-      </View>
+      <GoalsSummitArt
+        color={colors.textPrimary}
+        width={176}
+        height={79}
+        style={styles.emptyArt}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      />
       <Text style={styles.emptyTitle}>No goals yet.</Text>
-      <Text style={styles.emptyText}>Choose one outcome you want to move.</Text>
       {onCreateGoal ? (
         <Pressable
           onPress={onCreateGoal}
@@ -1347,16 +1352,8 @@ const styles = createThemedStyles({
     gap: spacing.sm,
     alignItems: "center",
   },
-  emptyIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: radii.full,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.bgSurface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.borderSubtle,
-    marginBottom: spacing.xs,
+  emptyArt: {
+    marginBottom: spacing.md,
   },
   emptyTitle: {
     ...typography.headline,

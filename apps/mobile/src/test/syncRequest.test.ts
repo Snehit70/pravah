@@ -19,6 +19,7 @@ import {
   checkDelay,
   checkSyncRequest,
   loadSyncRequest,
+  reopenSyncRequest,
   requestSync,
   resetSyncRequestForTests,
   SYNC_REQUEST_KEY,
@@ -37,18 +38,27 @@ function fakeDeps(options: { email?: string | null; answer?: Answer } = {}) {
     online: true,
     failNext: false,
     signedIn: false,
+    /** The account the Pravah session belongs to. */
+    sessionEmail: null as string | null,
+    /** Drops the connection right after the next sign-in. */
+    offlineAfterSignIn: false,
     signOuts: 0,
+    signInAccounts: [] as (string | undefined)[],
     calls: 0,
     beforeAnswer: null as null | (() => Promise<void>),
   };
   const deps: SyncRequestDeps = {
-    async signIn() {
+    async signIn(account) {
+      fake.signInAccounts.push(account);
       if (!fake.email) return null;
       fake.signedIn = true;
+      fake.sessionEmail = fake.email;
+      if (fake.offlineAfterSignIn) fake.online = false;
       return fake.email;
     },
     async cloud() {
-      if (!fake.online || !fake.signedIn) return null;
+      if (!fake.online) return null;
+      if (!fake.signedIn) return "signedOut";
       const reply = async () => {
         fake.calls += 1;
         await fake.beforeAnswer?.();
@@ -58,7 +68,7 @@ function fakeDeps(options: { email?: string | null; answer?: Answer } = {}) {
         }
         return fake.answer;
       };
-      return { requestAccess: reply, accessState: reply };
+      return { email: fake.sessionEmail ?? "", requestAccess: reply, accessState: reply };
     },
     async signOut() {
       fake.signedIn = false;
@@ -95,6 +105,13 @@ describe("sync request", () => {
 
     resetSyncRequestForTests();
     expect(await loadSyncRequest()).toEqual(request);
+  });
+
+  it("asks with the Google account linked on this phone", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps, { account: "me@example.com" });
+    await requestSync(deps);
+    expect(fake.signInAccounts).toEqual(["me@example.com", undefined]);
   });
 
   it("signs out and saves nothing when the request fails", async () => {
@@ -143,6 +160,100 @@ describe("sync request", () => {
     expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 1 });
     fake.online = false;
     expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 2 });
+  });
+
+  it("marks the request signed out when an automatic check finds no session", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false; // the session expired
+    fake.now += checkDelay(0);
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "pending", checks: 1, signedOut: true });
+    // No sign-in without the user asking.
+    expect(fake.signInAccounts).toHaveLength(1);
+
+    // Offline says nothing about the session.
+    fake.online = false;
+    fake.now += checkDelay(1);
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "pending", checks: 2, signedOut: true });
+  });
+
+  it("signs in again with the account that asked when the user checks", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.answer = { state: "approved", requestedAt: 900_000 };
+    const result = await checkSyncRequest(deps, { force: true });
+    expect(result).toMatchObject({ status: "approved", email: "me@example.com" });
+    expect(result).not.toHaveProperty("signedOut");
+    expect(fake.signInAccounts).toEqual([undefined, "me@example.com"]);
+  });
+
+  it("refuses a different account when signing in again", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.email = "other@example.com";
+    const calls = fake.calls;
+    await expect(checkSyncRequest(deps, { force: true })).rejects.toThrow("Sign in with me@example.com");
+    expect(fake.signedIn).toBe(false);
+    expect(fake.calls).toBe(calls);
+    expect(await loadSyncRequest()).toMatchObject({ status: "pending", email: "me@example.com" });
+  });
+
+  it("stays signed out when the user backs out of signing in again", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.email = null;
+    expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 0, signedOut: true });
+  });
+
+  it("ignores and ends a session that belongs to another account", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.sessionEmail = "other@example.com";
+    fake.answer = { state: "approved", requestedAt: 900_000 };
+    const calls = fake.calls;
+    fake.now += checkDelay(0);
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "pending", signedOut: true });
+    expect(fake.calls).toBe(calls);
+    expect(fake.signedIn).toBe(false);
+  });
+
+  it("clears signed out after signing in again, even when the check then fails", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.signedIn = false;
+    fake.now += checkDelay(0);
+    expect(await checkSyncRequest(deps)).toMatchObject({ signedOut: true });
+
+    fake.offlineAfterSignIn = true;
+    expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 2 });
+    resetSyncRequestForTests();
+    expect(await loadSyncRequest()).not.toHaveProperty("signedOut");
+  });
+
+  it("runs one check at a time", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    const calls = fake.calls;
+    fake.now += checkDelay(0);
+    // The second check waits for the first, whose answer moves the backoff.
+    const [first, second] = await Promise.all([checkSyncRequest(deps), checkSyncRequest(deps)]);
+    expect(fake.calls).toBe(calls + 1);
+    expect(second).toEqual(first);
+  });
+
+  it("reopens an approved request when the server takes approval back", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.answer = { state: "approved", requestedAt: 900_000 };
+    await checkSyncRequest(deps, { force: true });
+    await reopenSyncRequest(fake.now);
+    expect(await loadSyncRequest()).toMatchObject({ status: "pending", nextCheckAt: fake.now, checks: 0 });
+
+    fake.answer = { state: "pending", requestedAt: 900_000 };
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "pending", checks: 1 });
   });
 
   it("forgets the request and signs out when the server has none", async () => {

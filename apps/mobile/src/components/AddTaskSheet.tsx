@@ -58,16 +58,18 @@ import { addDays, dateLabel, humanDate, toIsoDate } from "../lib/dates";
 import { expandBulkTasks, MAX_BULK_TASKS, type BulkTaskInput } from "../lib/bulkTaskCapture";
 import { useUserPreferences } from "../hooks/useUserPreferences";
 import { useReducedMotion } from "../hooks/useReducedMotion";
+import { useScheduleTimeEditor } from "../hooks/useScheduleTimeEditor";
 import { useConfirm } from "../hooks/useConfirm";
 import { TaskImageFilmstrip } from "./TaskImageFilmstrip";
 import { SlidingSegmented } from "./SlidingSegmented";
 import type { AcquiredTaskImageSource, TaskImageCoordinator } from "../lib/taskImageCoordinator";
 import { TaskImagePasteInput } from "./TaskImagePasteInput";
 import { ThemedDatePicker } from "./ThemedDatePicker";
-import { ThemedTimePicker } from "./ThemedTimePicker";
+import { InlineScheduleTime } from "./InlineScheduleTime";
 import {
   CalendarIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -106,6 +108,7 @@ function CapturePlanningRow({
   onPress,
   selected,
   showChevron = true,
+  expandable = false,
 }: {
   icon: ReactNode;
   label: string;
@@ -114,6 +117,7 @@ function CapturePlanningRow({
   onPress?: () => void;
   selected?: boolean;
   showChevron?: boolean;
+  expandable?: boolean;
 }) {
   const body = (
     <>
@@ -124,6 +128,8 @@ function CapturePlanningRow({
       </Text>
       {selected ? (
         <CheckIcon color={colors.accent} size={17} />
+      ) : expandable ? (
+        <ChevronDownIcon color={colors.textMuted} size={16} />
       ) : showChevron && onPress ? (
         <ChevronRightIcon color={colors.textMuted} size={16} />
       ) : null}
@@ -136,6 +142,7 @@ function CapturePlanningRow({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={value ? `${label}, ${value}` : label}
+      accessibilityState={expandable ? { expanded: false } : undefined}
       style={({ pressed }) => [styles.planningRow, pressed && styles.pressed]}
     >
       {body}
@@ -196,7 +203,11 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
     const [planningMode, setPlanningMode] = useState<PlanningMode>("summary");
     const [goalQuery, setGoalQuery] = useState("");
     const [showDatePicker, setShowDatePicker] = useState(false);
-    const [showTimePicker, setShowTimePicker] = useState(false);
+    const {
+      timeDraft, isEditingTime, isPickingTimeAfterDate, timeKeyboardVisible, editedTime, canApplyTime, applyTimeLabel,
+      dismissTimeLabel, whenScroll, revealTimeFields, beginTimeEdit, beginTimeEditAfterDate, resetTimeEdit,
+      cancelTimeEdit, updateTimeDraft,
+    } = useScheduleTimeEditor(time, planningMode === "when");
     const [error, setError] = useState<string | null>(null);
     // Burst capture: how many tasks were saved since the sheet opened. Once
     // it is > 0 the lit when/goal/priority selections are *saved* context
@@ -282,7 +293,7 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
       setPlanningMode("summary");
       setGoalQuery("");
       setShowDatePicker(false);
-      setShowTimePicker(false);
+      resetTimeEdit();
       setKind("task");
       setError(null);
       setBurstCount(0);
@@ -292,13 +303,14 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
         clearTimeout(flashTimer.current);
         flashTimer.current = null;
       }
-    }, [taskImageCoordinator]);
+    }, [resetTimeEdit, taskImageCoordinator]);
 
     useImperativeHandle(ref, () => ({
       open: (initialKind = "task") => {
         setKind(initialKind);
         setDeadline("");
         setPlanningMode("summary");
+        resetTimeEdit();
         setGoalQuery("");
         setShowDetails(false);
         dragY.set(0);
@@ -312,6 +324,7 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
         setGoalIds([initialGoalId]);
         setShowDetails(false);
         setPlanningMode("summary");
+        resetTimeEdit();
         setGoalQuery("");
         dragY.set(0);
         setVisible(true);
@@ -335,9 +348,11 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
 
     const returnToPlanningSummary = useCallback(() => {
       Keyboard.dismiss();
+      resetTimeEdit();
       setGoalQuery("");
       setPlanningMode("summary");
-    }, []);
+    }, [resetTimeEdit]);
+    const dismissTimeEdit = isPickingTimeAfterDate ? returnToPlanningSummary : cancelTimeEdit;
 
     // Focus title input as soon as the modal mounts — the cursor should be
     // hot before the slide-in finishes, not after (capture is a speed tool).
@@ -514,8 +529,16 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
         : closeOnly
           ? "Done"
           : "Save & close";
-    const footerEnabled = canSubmit || closeOnly;
+    const footerEnabled = isEditingTime ? canApplyTime : canSubmit || closeOnly;
     const handleFooterPress = () => {
+      if (isEditingTime) {
+        if (editedTime === null) return;
+        haptic.selection();
+        setTime(editedTime);
+        setError(null);
+        returnToPlanningSummary();
+        return;
+      }
       if (closeOnly) {
         reset();
         closeModal();
@@ -530,6 +553,10 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
     }, [closeModal, reset]);
 
     const requestClose = async () => {
+      if (isEditingTime) {
+        dismissTimeEdit();
+        return;
+      }
       if (planningMode !== "summary") {
         returnToPlanningSummary();
         return;
@@ -584,9 +611,10 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
 
     const today = todayIso();
     const tomorrow = toIsoDate(addDays(new Date(), 1));
-    const whenValue = deadline
-      ? `${dateLabel(deadline, today, tomorrow)}${time ? ` · ${formatTime12h(time)}` : ""}`
-      : "Inbox";
+    const whenDate = deadline ? dateLabel(deadline, today, tomorrow) : "Inbox";
+    const whenValue = deadline && time ? `${whenDate} · ${formatTime12h(time)}` : whenDate;
+    const previewTime = editedTime ?? time;
+    const previewValue = deadline && previewTime ? `${whenDate} · ${formatTime12h(previewTime)}` : whenDate;
     const priorityValue = priority
       ? `${priorityLabel(priority)} · ${priority === "p1" ? "High" : priority === "p2" ? "Medium" : "Low"}`
       : "No priority";
@@ -598,9 +626,13 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
 
     const chooseDeadline = (value: string) => {
       setDeadline(value);
-      if (!value) setTime("");
       setError(null);
-      returnToPlanningSummary();
+      if (value) {
+        beginTimeEditAfterDate();
+      } else {
+        setTime("");
+        returnToPlanningSummary();
+      }
       haptic.selection();
     };
 
@@ -634,14 +666,14 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
       </View>
     );
 
-    const renderPickerHeader = (label: string) => (
+    const renderPickerHeader = (label: string, onBack?: () => void) => (
       <>
         <View style={styles.handleBar} />
         <View style={styles.planningPickerHeader}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Back to capture planning"
-            onPress={returnToPlanningSummary}
+            accessibilityLabel={onBack && !isPickingTimeAfterDate ? "Cancel time edit" : "Back to capture planning"}
+            onPress={onBack ?? returnToPlanningSummary}
             hitSlop={12}
             style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}
           >
@@ -655,8 +687,14 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
 
     const renderWhenPicker = () => (
       <>
-        {renderPickerHeader("When")}
-        <ScrollViewWithScrollbar contentContainerStyle={styles.pickerContent} keyboardShouldPersistTaps="handled">
+        {renderPickerHeader("When", timeDraft ? dismissTimeEdit : undefined)}
+        <ScrollViewWithScrollbar
+          ref={whenScroll}
+          contentContainerStyle={[styles.pickerContent, timeDraft && styles.inlinePickerContent]}
+          keyboardShouldPersistTaps="handled"
+          onLayout={revealTimeFields}
+          onContentSizeChange={revealTimeFields}
+        >
           <View style={styles.optionGroup}>
             {[
               { label: "Inbox", value: "", icon: <NavInboxAsset color={colors.textSecondary} width={19} height={19} /> },
@@ -677,33 +715,50 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
               icon={<CalendarIcon color={colors.textSecondary} size={19} />}
               label="Pick a date…"
               value=""
-              onPress={() => setShowDatePicker(true)}
+              onPress={() => {
+                Keyboard.dismiss();
+                setShowDatePicker(true);
+              }}
             />
           </View>
           {deadline ? (
             <View style={styles.optionGroup}>
-              <CapturePlanningRow
-                icon={<ClockIcon color={colors.textSecondary} size={19} />}
-                label={time ? "Time" : "Add time"}
-                value={time ? formatTime12h(time) : ""}
-                onPress={() => setShowTimePicker(true)}
-              />
-              <Pressable
-                onPress={() => chooseDeadline("")}
-                accessibilityRole="button"
-                accessibilityLabel="Clear schedule"
-                style={({ pressed }) => [styles.clearSchedule, pressed && styles.pressed]}
-              >
-                <TrashIcon color={colors.error} size={17} />
-                <Text style={styles.clearScheduleText}>Clear schedule</Text>
-              </Pressable>
+              {timeDraft ? (
+                <InlineScheduleTime
+                  deadline={deadline}
+                  draft={timeDraft}
+                  keyboardVisible={timeKeyboardVisible}
+                  onChange={updateTimeDraft}
+                />
+              ) : (
+                <CapturePlanningRow
+                  icon={<ClockIcon color={colors.textSecondary} size={19} />}
+                  label={time ? "Time" : "Add time"}
+                  value={time ? formatTime12h(time) : ""}
+                  expandable
+                  onPress={beginTimeEdit}
+                />
+              )}
+              {!timeKeyboardVisible ? (
+                <Pressable
+                  onPress={() => chooseDeadline("")}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear schedule"
+                  style={({ pressed }) => [styles.clearSchedule, timeDraft && styles.inlineClearSchedule, pressed && styles.pressed]}
+                >
+                  <TrashIcon color={colors.error} size={17} />
+                  <Text style={styles.clearScheduleText}>Clear schedule</Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
-          <View style={styles.schedulePreview}>
-            <Text style={styles.sectionKicker}>SCHEDULE PREVIEW</Text>
-            <Text style={styles.previewValue}>{whenValue}</Text>
-            <Text style={styles.previewDetail}>{deadline ? humanDate(deadline) : "Keeps this task in Inbox"}</Text>
-          </View>
+          {!timeKeyboardVisible ? (
+            <View style={styles.schedulePreview}>
+              <Text style={styles.sectionKicker}>SCHEDULE PREVIEW</Text>
+              <Text style={styles.previewValue}>{previewValue}</Text>
+              <Text style={styles.previewDetail}>{deadline ? humanDate(deadline) : "Keeps this task in Inbox"}</Text>
+            </View>
+          ) : null}
         </ScrollViewWithScrollbar>
       </>
     );
@@ -1066,31 +1121,14 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
               visible={showDatePicker}
               value={deadline || today}
               minDate={today}
-              onSelect={(value) => {
-                setDeadline(value);
-                setError(null);
-                returnToPlanningSummary();
-              }}
+              onSelect={chooseDeadline}
               onClose={() => setShowDatePicker(false)}
             />
-            <ThemedTimePicker
-              visible={showTimePicker}
-              value={time}
-              onSelect={(value) => {
-                setTime(value);
-                returnToPlanningSummary();
-              }}
-              onClear={() => {
-                setTime("");
-                returnToPlanningSummary();
-              }}
-              onClose={() => setShowTimePicker(false)}
-            />
-
             {/* Sticky footer: the primary action stays pinned above the keyboard
                 instead of scrolling behind it (the most common capture friction). */}
             <View style={styles.footer}>
               <Pressable
+                accessibilityRole="button"
                 onPress={handleFooterPress}
                 disabled={!footerEnabled}
                 hitSlop={12}
@@ -1108,11 +1146,20 @@ export const AddTaskSheet = forwardRef<AddTaskSheetRef, AddTaskSheetProps>(
                   />
                 ) : null}
                 <Text style={[styles.primaryButtonText, !footerEnabled && styles.primaryButtonTextDisabled]}>
-                  {submitLabel}
+                  {isEditingTime ? applyTimeLabel : submitLabel}
                 </Text>
               </Pressable>
 
-              {hasDraftChanges ? (
+              {isEditingTime ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={dismissTimeEdit}
+                  hitSlop={12}
+                  style={({ pressed }) => [styles.discardButton, pressed && styles.pressed]}
+                >
+                  <Text style={styles.cancelTimeText}>{dismissTimeLabel}</Text>
+                </Pressable>
+              ) : hasDraftChanges ? (
                 <Pressable
                   onPress={() => {
                     reset();
@@ -1417,6 +1464,7 @@ const styles = createThemedStyles({
     paddingVertical: spacing.lg,
     gap: spacing.lg,
   },
+  inlinePickerContent: { paddingVertical: spacing.sm, gap: spacing.sm },
   optionGroup: {
     borderRadius: radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1431,6 +1479,8 @@ const styles = createThemedStyles({
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
   },
+  inlineClearSchedule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderSubtle },
+  cancelTimeText: { ...typography.bodyMd, color: colors.textPrimary, fontWeight: "600" },
   clearScheduleText: {
     ...typography.bodyMd,
     color: colors.error,

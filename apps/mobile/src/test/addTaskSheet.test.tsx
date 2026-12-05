@@ -21,7 +21,15 @@ const { mockConfirm, mockGoals } = vi.hoisted(() => ({
 // ─── react-native mock ────────────────────────────────────────────────────────
 vi.mock("../components/ScrollViewWithScrollbar", async () => {
   const { ScrollView } = await import("react-native");
-  return { ScrollViewWithScrollbar: ScrollView };
+  return {
+    ScrollViewWithScrollbar: React.forwardRef(function MockScrollbar(
+      props: React.ComponentProps<typeof ScrollView>,
+      ref,
+    ) {
+      React.useImperativeHandle(ref, () => ({ scrollToEnd: () => undefined }));
+      return <ScrollView {...props} />;
+    }),
+  };
 });
 
 vi.mock("react-native", () => {
@@ -65,11 +73,13 @@ vi.mock("react-native", () => {
     onChangeText,
     onSubmitEditing,
     placeholder,
+    accessibilityLabel,
   }: {
     value?: string;
     onChangeText?: (v: string) => void;
     onSubmitEditing?: () => void;
     placeholder?: string;
+    accessibilityLabel?: string;
     [key: string]: unknown;
   }) =>
     React.createElement("input", {
@@ -79,6 +89,7 @@ vi.mock("react-native", () => {
         if (e.key === "Enter") onSubmitEditing?.();
       },
       placeholder,
+      "aria-label": accessibilityLabel,
       "data-testid":
         placeholder === "What needs to be done?"
           ? "title-input"
@@ -118,6 +129,7 @@ vi.mock("react-native", () => {
 });
 
 vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: () => false,
   KeyboardAvoidingView: ({ children }: { children?: React.ReactNode; [key: string]: unknown }) =>
     React.createElement("div", {}, children),
 }));
@@ -152,13 +164,13 @@ vi.mock("react-native-reanimated", () => ({
 vi.mock("react-native-gesture-handler", () => {
   const chainablePan = () => {
     const gesture: Record<string, (...args: unknown[]) => unknown> = {};
-    for (const method of ["activeOffsetY", "failOffsetX", "onUpdate", "onEnd"]) {
+    for (const method of ["activeOffsetY", "failOffsetX", "activeOffsetX", "failOffsetY", "onStart", "onUpdate", "onEnd", "runOnJS"]) {
       gesture[method] = () => gesture;
     }
     return gesture;
   };
   return {
-    Gesture: { Pan: chainablePan },
+    Gesture: { Pan: chainablePan, Tap: chainablePan, Race: (...gestures: unknown[]) => gestures[0] },
     GestureDetector: ({ children }: { children?: React.ReactNode; [key: string]: unknown }) =>
       React.createElement(React.Fragment, {}, children),
     GestureHandlerRootView: ({ children }: { children?: React.ReactNode; [key: string]: unknown }) =>
@@ -255,23 +267,6 @@ vi.mock("../components/TaskMetaFields", () => ({
         "data-testid": "priority-input",
       })
     ),
-}));
-
-vi.mock("../components/ThemedTimePicker", () => ({
-  ThemedTimePicker: ({
-    visible,
-    onSelect,
-  }: {
-    visible?: boolean;
-    onSelect?: (value: string) => void;
-  }) =>
-    visible
-      ? React.createElement(
-          "button",
-          { type: "button", onClick: () => onSelect?.("16:30") },
-          "Choose 4:30 PM",
-        )
-      : null,
 }));
 
 vi.mock("../components/SearchField", () => ({
@@ -529,7 +524,7 @@ describe("AddTaskSheet", () => {
     releaseGrant();
   });
 
-  it("uses the compact When planner to set the deadline", async () => {
+  it("saves the Capture deadline when the optional time is skipped", async () => {
     render(
       <AddTaskSheet
         ref={ref}
@@ -545,6 +540,7 @@ describe("AddTaskSheet", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "When, Inbox" }));
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip time" }));
     fireEvent.change(screen.getByTestId("title-input"), { target: { value: "Today task" } });
     fireEvent.click(screen.getByText("Save & close"));
 
@@ -579,10 +575,11 @@ describe("AddTaskSheet", () => {
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
 
     expect(ref.current?.hasDraftChanges()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Skip time" }));
     expect(screen.getByText("Discard")).toBeTruthy();
   });
 
-  it("uses the Edit workbench schedule and priority presentation", () => {
+  it("edits an exact time inline in the Capture schedule before saving", async () => {
     render(
       <AddTaskSheet
         ref={ref}
@@ -593,18 +590,23 @@ describe("AddTaskSheet", () => {
     );
 
     act(() => ref.current?.open());
-    // The capture workbench is two-step: picking a date returns to the planning
-    // summary, so the time row is reached by reopening the When editor.
     fireEvent.click(screen.getByRole("button", { name: "When, Inbox" }));
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
-    fireEvent.click(screen.getByRole("button", { name: "When, Today" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add time" }));
-    fireEvent.click(screen.getByText("Choose 4:30 PM"));
-    expect(screen.getByRole("button", { name: "When, Today · 4:30 PM" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Hour"), { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("Minute"), { target: { value: "37" } });
+    fireEvent.click(screen.getByRole("button", { name: "PM" }));
+    expect(screen.getByText("Today · 4:37 PM")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Use 4:37 PM" }));
+    expect(screen.getByRole("button", { name: "When, Today · 4:37 PM" })).toBeTruthy();
+    expect(mockOnAdd).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Priority, No priority" }));
     fireEvent.click(screen.getByText("P2 · Medium"));
     expect(screen.getByRole("button", { name: "Priority, P2 · Medium" })).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("title-input"), { target: { value: "Timed task" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & close" })));
+    expect(mockOnAdd).toHaveBeenCalledWith(expect.objectContaining({ time: "16:37" }));
   });
 
   it("searches Capture goals and stages a selection", async () => {

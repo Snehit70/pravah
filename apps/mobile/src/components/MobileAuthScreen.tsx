@@ -16,8 +16,11 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import HERO_PLATE from "../assets/images/auth-hero.jpg";
 import GoogleIconAsset from "../assets/icons/provider-google.svg";
+import LocalIconAsset from "../assets/icons/auth-use-local.svg";
+import { useTiltLight } from "../hooks/useTiltLight";
 import { AuthGlassLight } from "./AuthGlassLight";
-import { colors, fonts, radii, spacing, typography } from "../theme/tokens";
+import { GlassWordmark } from "./GlassWordmark";
+import { colors, radii, spacing, typography } from "../theme/tokens";
 import { createThemedStyles } from "../theme/themeRuntime";
 
 /**
@@ -27,7 +30,8 @@ import { createThemedStyles } from "../theme/themeRuntime";
  */
 const cream = "#f9f1e7";
 const ink = "#201914";
-const inkSoft = "rgba(32, 25, 20, 0.64)";
+/** The shadow side of the glass P; the one action colour on this screen. */
+const glassViolet = "#3F2A7A";
 
 /** Hero render aspect ratio (1024×1536). */
 const HERO_ASPECT = 1.5;
@@ -60,6 +64,7 @@ export function MobileAuthScreen({
   const reducedMotion = useReducedMotion();
   const heroHeight = Math.max(width * HERO_ASPECT, height * HERO_MIN_SCREEN_SHARE);
   const disabled = !canGoogleSignIn || isSigningIn;
+  const tilt = useTiltLight(reducedMotion);
 
   // Entrance: the render settles in from a slight zoom, then the copy and
   // button rise after it. After that the plate drifts a few px so the glass
@@ -113,7 +118,7 @@ export function MobileAuthScreen({
         style={[styles.hero, { height: heroHeight }, heroStyle]}
       >
         <Image source={HERO_PLATE} style={StyleSheet.absoluteFill} contentFit="cover" />
-        <AuthGlassLight reducedMotion={reducedMotion} />
+        <AuthGlassLight {...tilt} />
         <LinearGradient
           colors={["rgba(249, 241, 231, 0)", cream]}
           style={styles.heroFade}
@@ -139,9 +144,8 @@ export function MobileAuthScreen({
             }}
             style={styles.wordmarkHit}
           >
-            <Text style={styles.wordmark}>Pravah</Text>
+            <GlassWordmark width={width - spacing.xxl * 2} light={tilt.light} pitch={tilt.pitch} />
           </Pressable>
-          <Text style={styles.tagline}>Plan with the current.</Text>
         </Animated.View>
 
         <Animated.View style={[styles.actions, actionStyle]}>
@@ -152,7 +156,7 @@ export function MobileAuthScreen({
             accessibilityLabel={isSigningIn ? "Signing in with Google" : "Sign in with Google"}
             accessibilityState={{ disabled, busy: isSigningIn }}
             style={({ pressed }) => [
-              buttonStyles.googleButton,
+              styles.googleButton,
               disabled && buttonStyles.disabledButton,
               pressed && buttonStyles.pressed,
             ]}
@@ -162,7 +166,7 @@ export function MobileAuthScreen({
               height={18}
               style={disabled ? buttonStyles.disabledButtonIcon : undefined}
             />
-            <Text style={[buttonStyles.googleButtonText, disabled && buttonStyles.disabledButtonText]}>
+            <Text style={[styles.googleButtonText, disabled && buttonStyles.disabledButtonText]}>
               {isSigningIn ? "Signing in..." : "Continue with Google"}
             </Text>
           </Pressable>
@@ -180,6 +184,7 @@ export function MobileAuthScreen({
                 pressed && buttonStyles.pressed,
               ]}
             >
+              <LocalIconAsset width={20} height={20} color={ink} />
               <Text style={styles.localButtonText}>Use without an account</Text>
             </Pressable>
           ) : null}
@@ -220,30 +225,33 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   wordmarkHit: {
-    alignSelf: "flex-start",
-  },
-  wordmark: {
-    color: ink,
-    fontFamily: fonts.sansSemibold,
-    fontSize: 60,
-    lineHeight: 64,
-    letterSpacing: -2.4,
-  },
-  tagline: {
-    color: inkSoft,
-    fontFamily: fonts.sans,
-    fontSize: 19,
-    lineHeight: 26,
-    letterSpacing: -0.2,
+    alignSelf: "center",
   },
   actions: {
     gap: spacing.md,
   },
+  // Primary action in the glass violet, so the screen stays one colour family.
+  googleButton: {
+    minHeight: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    borderRadius: radii.md,
+    borderCurve: "continuous",
+    backgroundColor: glassViolet,
+  },
+  googleButtonText: {
+    color: "#ffffff",
+    ...typography.title,
+  },
   // Secondary to Google: outlined in the screen's own ink, not the accent.
   localButton: {
     minHeight: 48,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+    gap: spacing.sm,
     borderRadius: radii.md,
     borderCurve: "continuous",
     borderWidth: 1,
@@ -258,22 +266,8 @@ const styles = StyleSheet.create({
   },
 });
 
-/** The button and hint follow the app theme, like every other primary action. */
+/** Disabled state and hint follow the app theme. */
 const buttonStyles = createThemedStyles({
-  googleButton: {
-    minHeight: 48,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    borderRadius: radii.md,
-    borderCurve: "continuous",
-    backgroundColor: colors.accent,
-  },
-  googleButtonText: {
-    color: colors.textInverse,
-    ...typography.title,
-  },
   disabledButton: {
     backgroundColor: colors.border,
   },

@@ -264,6 +264,9 @@ vi.mock("../components/QuickScheduleSheet", () => ({
 }));
 
 // ─── confirm hook mock ────────────────────────────────────────────────────────
+vi.mock("../assets/icons/empty-today-clear.svg", () => ({
+  default: () => React.createElement("svg", { "data-testid": "today-clear-art" }),
+}));
 vi.mock("../hooks/useConfirm", () => ({ useConfirm: () => vi.fn(async () => true) }));
 
 // ─── LoadingSkeleton mock ─────────────────────────────────────────────────────
@@ -425,11 +428,7 @@ describe("TimelineScreen", () => {
     render(<TimelineScreen {...baseProps} sections={[]} />);
 
     expect(screen.getByText("Today is clear.")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Upcoming work will appear here when it has a Deadline. Use Capture or Inbox to place the next task in time."
-      )
-    ).toBeTruthy();
+    expect(screen.getByText("Nothing scheduled yet.")).toBeTruthy();
   });
 
   it("renders date sections with headers, tasks, and goal names", () => {

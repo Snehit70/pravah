@@ -80,12 +80,14 @@ const accents: Record<"light" | "dark", Record<AccentColor, { accent: `#${string
     copper: { accent: "#9a552f", accentSoft: "#9a552f26" },
     teal: { accent: "#28716e", accentSoft: "#28716e26" },
     rose: { accent: "#98516a", accentSoft: "#98516a26" },
+    violet: { accent: "#3f2a7a", accentSoft: "#3f2a7a24" },
   },
   dark: {
     purple: { accent: "#b8b2d9", accentSoft: "#b8b2d926" },
     copper: { accent: "#d0b094", accentSoft: "#d0b09426" },
     teal: { accent: "#9fc6bf", accentSoft: "#9fc6bf24" },
     rose: { accent: "#d0adb9", accentSoft: "#d0adb926" },
+    violet: { accent: "#b9a3ff", accentSoft: "#b9a3ff26" },
   },
 };
 

@@ -18,6 +18,7 @@ import {
   View,
 } from "react-native";
 import { ScrollViewWithScrollbar } from "./ScrollViewWithScrollbar";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -38,11 +39,13 @@ import { useGoals } from "../hooks/useGoals";
 import { goalLinksStore } from "../lib/goalLinks";
 import { useGoalMutations } from "../hooks/useGoalMutations";
 import { useReducedMotion } from "../hooks/useReducedMotion";
+import { useScheduleTimeEditor } from "../hooks/useScheduleTimeEditor";
 import { ThemedDatePicker } from "./ThemedDatePicker";
-import { ThemedTimePicker } from "./ThemedTimePicker";
+import { InlineScheduleTime } from "./InlineScheduleTime";
 import {
   CalendarIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -213,6 +216,7 @@ function PlanningRow({
   onPress,
   selected,
   showChevron = true,
+  expandable = false,
 }: {
   icon: ReactNode;
   label: string;
@@ -221,6 +225,7 @@ function PlanningRow({
   onPress?: () => void;
   selected?: boolean;
   showChevron?: boolean;
+  expandable?: boolean;
 }) {
   const body = (
     <>
@@ -229,7 +234,9 @@ function PlanningRow({
       <Text style={[styles.planningValue, valueColor ? { color: valueColor } : null]} numberOfLines={1}>
         {value}
       </Text>
-      {selected ? <CheckIcon color={colors.accent} size={17} /> : showChevron && onPress ? <ChevronRightIcon color={colors.textMuted} size={16} /> : null}
+      {selected ? <CheckIcon color={colors.accent} size={17} /> : expandable ? (
+        <ChevronDownIcon color={colors.textMuted} size={16} />
+      ) : showChevron && onPress ? <ChevronRightIcon color={colors.textMuted} size={16} /> : null}
     </>
   );
 
@@ -239,6 +246,7 @@ function PlanningRow({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={`${label}, ${value}`}
+      accessibilityState={expandable ? { expanded: false } : undefined}
       style={({ pressed }) => [styles.planningRow, pressed && styles.pressed]}
     >
       {body}
@@ -299,7 +307,16 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
     const [goalQuery, setGoalQuery] = useState("");
     const [overflowOpen, setOverflowOpen] = useState(false);
     const [showDatePicker, setShowDatePicker] = useState(false);
-    const [showTimePicker, setShowTimePicker] = useState(false);
+    const {
+      timeDraft, isEditingTime, isPickingTimeAfterDate, timeKeyboardVisible, editedTime, canApplyTime, applyTimeLabel,
+      dismissTimeLabel, whenScroll, revealTimeFields, beginTimeEdit, beginTimeEditAfterDate, resetTimeEdit,
+      cancelTimeEdit, updateTimeDraft,
+    } = useScheduleTimeEditor(time, mode === "when");
+    const returnFromSchedule = useCallback(() => {
+      cancelTimeEdit();
+      setMode("inspector");
+    }, [cancelTimeEdit]);
+    const dismissTimeEdit = isPickingTimeAfterDate ? returnFromSchedule : cancelTimeEdit;
     const imageMutationQueue = useRef<Promise<void>>(Promise.resolve());
     const imageRevision = useRef<number | undefined>(undefined);
     const [screenTransition] = useState(() => new Animated.Value(1));
@@ -400,12 +417,12 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
         setGoalQuery("");
         setOverflowOpen(false);
         setShowDatePicker(false);
-        setShowTimePicker(false);
+        resetTimeEdit();
         imageMutationQueue.current = Promise.resolve();
         imageRevision.current = undefined;
         if (notify) onSheetChange?.(false);
       },
-      [onSheetChange],
+      [onSheetChange, resetTimeEdit],
     );
 
     const hasUnsavedChanges = useMemo(() => {
@@ -545,10 +562,14 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
       setMode("inspector");
       setTitleEditing(false);
       setNotesEditing(false);
-      Keyboard.dismiss();
-    }, [initialDraft, initialImageOrder]);
+      cancelTimeEdit();
+    }, [cancelTimeEdit, initialDraft, initialImageOrder]);
 
     const requestClose = useCallback(async () => {
+      if (isEditingTime) {
+        dismissTimeEdit();
+        return;
+      }
       if (mode !== "inspector") {
         setMode("inspector");
         setGoalQuery("");
@@ -567,7 +588,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
         destructive: true,
       });
       if (discard) closeModal();
-    }, [closeModal, confirm, hasUnsavedChanges, initialDraft?.title, mode, title]);
+    }, [closeModal, confirm, dismissTimeEdit, hasUnsavedChanges, initialDraft?.title, isEditingTime, mode, title]);
     useImperativeHandle(
       ref,
       () => ({
@@ -610,6 +631,7 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
             setSaving(false);
             setError(null);
             setMode("inspector");
+            resetTimeEdit();
             setTitleEditing(false);
             setNotesEditing(false);
             setGoalQuery("");
@@ -620,18 +642,17 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
           });
         },
         close: () => {
+          if (isEditingTime) {
+            dismissTimeEdit();
+            return;
+          }
           openSeqRef.current += 1;
           captionSessionRef.current += 1;
           activeTaskIdRef.current = null;
-          if (mode !== "inspector") {
-            setMode("inspector");
-            setGoalQuery("");
-            return;
-          }
           void requestClose();
         },
       }),
-      [mode, onSheetChange, requestClose],
+      [dismissTimeEdit, isEditingTime, onSheetChange, requestClose, resetTimeEdit],
     );
 
     const handleSave = useCallback(async () => {
@@ -766,11 +787,15 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
 
     const chooseDeadline = useCallback((value: string) => {
       setDeadline(value);
-      if (!value) setTime("");
       setError(null);
-      setMode("inspector");
+      if (value) {
+        beginTimeEditAfterDate();
+      } else {
+        setTime("");
+        returnFromSchedule();
+      }
       haptic.selection();
-    }, []);
+    }, [beginTimeEditAfterDate, returnFromSchedule]);
 
     const completed = taskState === "completed";
     const planningWhen = whenLabel(deadline, time);
@@ -827,18 +852,18 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
       </>
     );
 
-    const renderPickerHeader = (label: string) => (
+    const renderPickerHeader = (label: string, onBack?: () => void) => (
       <>
         <View style={styles.handleBar} />
         <View style={styles.pickerHeader}>
           <Pressable
-            onPress={() => {
+            onPress={onBack ?? (() => {
               setMode("inspector");
               setGoalQuery("");
               Keyboard.dismiss();
-            }}
+            })}
             accessibilityRole="button"
-            accessibilityLabel="Back to task inspector"
+            accessibilityLabel={onBack && !isPickingTimeAfterDate ? "Cancel time edit" : "Back to task inspector"}
             hitSlop={12}
             style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
           >
@@ -860,8 +885,14 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
       ];
       return (
         <>
-          {renderPickerHeader("When")}
-          <ScrollViewWithScrollbar contentContainerStyle={styles.pickerContent} keyboardShouldPersistTaps="handled">
+          {renderPickerHeader("When", timeDraft ? dismissTimeEdit : undefined)}
+          <ScrollViewWithScrollbar
+            ref={whenScroll}
+            contentContainerStyle={[styles.pickerContent, timeDraft && styles.inlinePickerContent]}
+            keyboardShouldPersistTaps="handled"
+            onLayout={revealTimeFields}
+            onContentSizeChange={revealTimeFields}
+          >
             <View style={styles.optionGroup}>
               {options.map((option) => (
                 <PlanningRow
@@ -878,33 +909,50 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
                 icon={<CalendarIcon color={colors.textSecondary} size={19} />}
                 label="Pick a date…"
                 value=""
-                onPress={() => setShowDatePicker(true)}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setShowDatePicker(true);
+                }}
               />
             </View>
             {deadline ? (
               <View style={styles.optionGroup}>
-                <PlanningRow
-                  icon={<ClockIcon color={colors.textSecondary} size={19} />}
-                  label={time ? "Time" : "Add time"}
-                  value={time ? formatTime12h(time) : ""}
-                  onPress={() => setShowTimePicker(true)}
-                />
-                <Pressable
-                  onPress={() => chooseDeadline("")}
-                  accessibilityRole="button"
-                  accessibilityLabel="Clear schedule"
-                  style={({ pressed }) => [styles.clearSchedule, pressed && styles.pressed]}
-                >
-                  <TrashIcon color={colors.error} size={17} />
-                  <Text style={styles.clearScheduleText}>Clear schedule</Text>
-                </Pressable>
+                {timeDraft ? (
+                  <InlineScheduleTime
+                    deadline={deadline}
+                    draft={timeDraft}
+                    keyboardVisible={timeKeyboardVisible}
+                    onChange={updateTimeDraft}
+                  />
+                ) : (
+                  <PlanningRow
+                    icon={<ClockIcon color={colors.textSecondary} size={19} />}
+                    label={time ? "Time" : "Add time"}
+                    value={time ? formatTime12h(time) : ""}
+                    expandable
+                    onPress={beginTimeEdit}
+                  />
+                )}
+                {!timeKeyboardVisible ? (
+                  <Pressable
+                    onPress={() => chooseDeadline("")}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear schedule"
+                    style={({ pressed }) => [styles.clearSchedule, timeDraft && styles.inlineClearSchedule, pressed && styles.pressed]}
+                  >
+                    <TrashIcon color={colors.error} size={17} />
+                    <Text style={styles.clearScheduleText}>Clear schedule</Text>
+                  </Pressable>
+                ) : null}
               </View>
             ) : null}
-            <View style={styles.schedulePreview}>
-              <Text style={styles.sectionKicker}>SCHEDULE PREVIEW</Text>
-              <Text style={styles.previewValue}>{planningWhen}</Text>
-              <Text style={styles.previewDetail}>{deadline ? humanDate(deadline) : "Returns this task to Inbox"}</Text>
-            </View>
+            {!timeKeyboardVisible ? (
+              <View style={styles.schedulePreview}>
+                <Text style={styles.sectionKicker}>SCHEDULE PREVIEW</Text>
+                <Text style={styles.previewValue}>{timeDraft ? whenLabel(deadline, editedTime ?? time) : planningWhen}</Text>
+                <Text style={styles.previewDetail}>{deadline ? humanDate(deadline) : "Returns this task to Inbox"}</Text>
+              </View>
+            ) : null}
           </ScrollViewWithScrollbar>
         </>
       );
@@ -1244,6 +1292,34 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
 
     const renderFooter = () => {
       if (!taskId) return null;
+      if (mode === "when" && timeDraft) {
+        return (
+          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={dismissTimeEdit}
+              style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.secondaryButtonText}>{dismissTimeLabel}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canApplyTime }}
+              disabled={!canApplyTime}
+              onPress={() => {
+                if (editedTime === null) return;
+                haptic.selection();
+                setTime(editedTime);
+                setError(null);
+                returnFromSchedule();
+              }}
+              style={({ pressed }) => [styles.primaryButton, !canApplyTime && styles.primaryButtonDisabled, pressed && styles.pressed]}
+            >
+              <Text style={[styles.primaryButtonText, !canApplyTime && styles.primaryButtonTextDisabled]}>{applyTimeLabel}</Text>
+            </Pressable>
+          </View>
+        );
+      }
       if (hasUnsavedChanges) {
         return (
           <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
@@ -1345,50 +1421,52 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
         statusBarTranslucent
         onRequestClose={() => void requestClose()}
       >
-        <KeyboardAvoidingView
-          behavior="padding"
-          automaticOffset
-          style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}
-        >
-          <BlurView
-            intensity={38}
-            tint={getThemeRuntimeSnapshot().appearance === "dark" ? "dark" : "light"}
-            style={StyleSheet.absoluteFill}
-          />
-          <Pressable
-            accessibilityLabel="Dismiss"
-            accessibilityRole="button"
-            style={StyleSheet.absoluteFill}
-            onPress={() => void requestClose()}
-          />
-          <View style={styles.card} accessibilityViewIsModal>
-            <Animated.View
-              style={[
-                styles.screenTransition,
-                {
-                  opacity: screenTransition,
-                  transform: [{
-                    translateX: screenTransition.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [mode === "inspector" ? -28 : 28, 0],
-                    }),
-                  }],
-                },
-              ]}
-            >
-              {mode === "inspector"
-                ? renderInspector()
-                : mode === "when"
-                  ? renderWhenPicker()
-                  : mode === "priority"
-                    ? renderPriorityPicker()
-                    : mode === "goal"
-                      ? renderGoalPicker()
-                      : renderDetails()}
-            </Animated.View>
-            {renderFooter()}
-          </View>
-        </KeyboardAvoidingView>
+        <GestureHandlerRootView style={styles.gestureRoot}>
+          <KeyboardAvoidingView
+            behavior="padding"
+            automaticOffset
+            style={[styles.overlay, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}
+          >
+            <BlurView
+              intensity={38}
+              tint={getThemeRuntimeSnapshot().appearance === "dark" ? "dark" : "light"}
+              style={StyleSheet.absoluteFill}
+            />
+            <Pressable
+              accessibilityLabel="Dismiss"
+              accessibilityRole="button"
+              style={StyleSheet.absoluteFill}
+              onPress={() => void requestClose()}
+            />
+            <View style={styles.card} accessibilityViewIsModal>
+              <Animated.View
+                style={[
+                  styles.screenTransition,
+                  {
+                    opacity: screenTransition,
+                    transform: [{
+                      translateX: screenTransition.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [mode === "inspector" ? -28 : 28, 0],
+                      }),
+                    }],
+                  },
+                ]}
+              >
+                {mode === "inspector"
+                  ? renderInspector()
+                  : mode === "when"
+                    ? renderWhenPicker()
+                    : mode === "priority"
+                      ? renderPriorityPicker()
+                      : mode === "goal"
+                        ? renderGoalPicker()
+                        : renderDetails()}
+              </Animated.View>
+              {renderFooter()}
+            </View>
+          </KeyboardAvoidingView>
+        </GestureHandlerRootView>
 
         {showDatePicker ? (
           <ThemedDatePicker
@@ -1402,25 +1480,13 @@ export const EditTaskSheet = forwardRef<EditTaskSheetRef, EditTaskSheetProps>(
             onClose={() => setShowDatePicker(false)}
           />
         ) : null}
-        {showTimePicker ? (
-          <ThemedTimePicker
-            visible
-            value={time || undefined}
-            onSelect={(value) => {
-              setTime(value);
-              setShowTimePicker(false);
-              setMode("inspector");
-            }}
-            onClear={() => setTime("")}
-            onClose={() => setShowTimePicker(false)}
-          />
-        ) : null}
       </Modal>
     );
   },
 );
 
 const styles = createThemedStyles({
+  gestureRoot: { flex: 1 },
   overlay: {
     flex: 1,
     justifyContent: "flex-end",
@@ -1678,6 +1744,7 @@ const styles = createThemedStyles({
     paddingVertical: spacing.lg,
     gap: spacing.lg,
   },
+  inlinePickerContent: { paddingVertical: spacing.sm, gap: spacing.sm },
   optionGroup: {
     borderRadius: radii.lg,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1692,6 +1759,7 @@ const styles = createThemedStyles({
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
   },
+  inlineClearSchedule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.borderSubtle },
   clearScheduleText: {
     ...typography.bodyMd,
     color: colors.error,

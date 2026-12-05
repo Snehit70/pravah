@@ -46,6 +46,8 @@ function query(name, args = {}) {
     case "taskImages:listWorkspaceImageCollections": return [];
     case "taskImages:getTaskImageCollection": return { revision: 0, active: [], recoverable: [] };
     case "taskImageBudget:getOwnerBudgetStatus": return { status: "normal", warning: false, grantsBlocked: false, usage: { pooledPercentage: 10 } };
+    // The fixture account passes the cloud access gate.
+    case "users:getAccessState": return { state: "approved", enforced: false };
     case "mobileReleases:getState": return null;
     case "mobileReleases:listPublished":
     case "automation:listCredentials":
@@ -120,3 +122,5 @@ export function usePaginatedQuery(reference, args, options) {
 }
 const client = { query: async (reference, args) => query(getFunctionName(reference), args) };
 export function useConvex() { return client; }
+// The fixture account is always signed in.
+export function useConvexAuth() { return { isAuthenticated: true, isLoading: false }; }

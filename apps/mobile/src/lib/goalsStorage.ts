@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { goalLinksStore } from "./goalLinks";
 import { classifyError, mobileLogger } from "./logger";
 
 const STORAGE_KEY = "pravah_long_term_goals_v1";
@@ -226,4 +227,19 @@ export const goalsStore = {
     hydratingPromise = null;
     emit();
   },
+  /** Drops the stored copy too, so the next workspace starts without it. */
+  async forget(): Promise<void> {
+    await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
+    goalsStore.reset();
+  },
 };
+
+/**
+ * Forgets the cached Goals and Task links when the workspace changes. Both
+ * caches belong to the workspace that wrote them: a new one would import
+ * the Goals (useConvexGoalsSync copies a cache into an empty workspace) and
+ * read links that name the old workspace's Task ids.
+ */
+export async function forgetGoalCaches(): Promise<void> {
+  await Promise.all([goalsStore.forget(), goalLinksStore.forget()]);
+}

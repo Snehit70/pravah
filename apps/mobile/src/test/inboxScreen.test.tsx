@@ -142,6 +142,10 @@ vi.mock("react-native", () => {
 });
 
 // ─── react-native-reanimated mock ─────────────────────────────────────────────
+vi.mock("../assets/icons/empty-inbox-zero.svg", () => ({
+  default: () => React.createElement("svg", { "data-testid": "inbox-zero-art" }),
+}));
+
 vi.mock("react-native-reanimated", () => ({
   default: {
     View: ({ children }: { children?: React.ReactNode; [key: string]: unknown }) =>
@@ -398,7 +402,6 @@ describe("InboxScreen", () => {
     renderInbox({ tasks: [] });
 
     expect(screen.getByText("Everything has a place.")).toBeTruthy();
-    expect(screen.getByText("Capture new loose work when it appears.")).toBeTruthy();
     expect(screen.getByRole("button", { name: /capture a task/i })).toBeTruthy();
   });
 
