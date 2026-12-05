@@ -177,6 +177,11 @@ export default defineSchema({
     image: v.optional(v.string()),
     tokenIdentifier: v.string(),
     legacyDataClaimedAt: v.optional(v.number()),
+    /** Cloud sync approval. Absent or false means not approved. The owner
+     *  flips it by hand in the Convex dashboard; there is no admin UI. */
+    cloudAccess: v.optional(v.boolean()),
+    /** First time this user asked for cloud sync from the mobile app. */
+    cloudAccessRequestedAt: v.optional(v.number()),
   }).index("by_token", ["tokenIdentifier"]),
   automationCredentials: defineTable({
     ownerTokenIdentifier: v.string(),
@@ -256,6 +261,13 @@ export default defineSchema({
     .index("by_owner_operation_id", ["ownerTokenIdentifier", "operationId"])
     .index("by_owner_created_at", ["ownerTokenIdentifier", "createdAt"])
     .index("by_owner_group_created_at", ["ownerTokenIdentifier", "operationGroupId", "createdAt"]),
+  /** Maps a local-mode document to the cloud document its upload created,
+   *  so a retried or resumed upload never creates it twice. */
+  localImports: defineTable({
+    ownerTokenIdentifier: v.string(),
+    localId: v.string(),
+    cloudId: v.string(),
+  }).index("by_owner_local", ["ownerTokenIdentifier", "localId"]),
   tasks: defineTable({
     title: v.string(),
     description: v.optional(v.string()),

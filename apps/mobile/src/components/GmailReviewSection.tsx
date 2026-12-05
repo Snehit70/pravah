@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from "react-native";
-import { useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useStoreAuth, useStoreMutation, useStoreQuery } from "../store";
 import { haptic } from "../lib/haptic";
 import { api } from "../../../../convex/_generated/api";
 import type { Doc, Id } from "../../../../convex/_generated/dataModel";
@@ -39,15 +39,15 @@ type Outcome =
 export function GmailReviewSection() {
   // Skip while signed out so a session ending under an open Settings sheet
   // does not throw from the queries.
-  const { isAuthenticated } = useConvexAuth();
-  const accounts = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
+  const { isAuthenticated } = useStoreAuth();
+  const accounts = useStoreQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
   // Filter server-side so the row cap applies to Gmail items only.
-  const pendingItems = useQuery(
+  const pendingItems = useStoreQuery(
     api.sync.listReviewQueue,
     isAuthenticated ? { status: "pending", provider: "gmail", limit: 25 } : "skip"
   );
-  const approveGmail = useMutation(api.intake.approveGmail);
-  const undoImport = useMutation(api.intake.undoImport);
+  const approveGmail = useStoreMutation(api.intake.approveGmail);
+  const undoImport = useStoreMutation(api.intake.undoImport);
 
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [choiceByItem, setChoiceByItem] = useState<Record<string, ReviewChoice>>({});

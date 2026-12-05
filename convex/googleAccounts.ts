@@ -256,6 +256,19 @@ export const unlink = action({
 // Access tokens for import actions
 // ---------------------------------------------------------------------------
 
+/** Mints an access token for an account from a source other than its stored
+ *  refresh token. Throws `GoogleReconnectRequiredError` when it cannot. */
+export type GoogleAccessTokenSource = (account: Doc<"googleAccounts">) => Promise<string>;
+
+let deviceTokenSource: GoogleAccessTokenSource | null = null;
+
+/** Local mode only. The phone runs these functions itself and gets tokens
+ *  from its own Google sign-in, so it stores no refresh token. The server
+ *  never calls this. */
+export function setGoogleAccessTokenSource(source: GoogleAccessTokenSource | null) {
+  deviceTokenSource = source;
+}
+
 /** Mints a short-lived access token for a linked account. Access tokens are
  *  never stored or returned to clients. */
 export async function getGoogleAccessToken(
@@ -268,6 +281,9 @@ export async function getGoogleAccessToken(
     accountId,
   });
   if (!account) throw new Error("Google account not found");
+  if (deviceTokenSource && account.status !== "needs_reconnect") {
+    return { accessToken: await deviceTokenSource(account), account };
+  }
   if (account.status === "needs_reconnect" || !account.encRefreshToken) {
     throw new GoogleReconnectRequiredError(accountId);
   }

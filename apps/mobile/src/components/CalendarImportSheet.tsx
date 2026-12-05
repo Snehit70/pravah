@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAction, useMutation } from "convex/react";
+import { useStoreAction, useStoreMutation } from "../store";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -67,9 +67,9 @@ type Phase =
  */
 export function CalendarImportSheet({ request, calendarCount, onClose, onReconnect }: Props) {
   const insets = useSafeAreaInsets();
-  const fetchPreview = useAction(api.calendarImport.preview);
-  const confirmImport = useMutation(api.calendarImport.confirm);
-  const undoImport = useMutation(api.intake.undoImport);
+  const fetchPreview = useStoreAction(api.calendarImport.preview);
+  const confirmImport = useStoreMutation(api.calendarImport.confirm);
+  const undoImport = useStoreMutation(api.intake.undoImport);
 
   // Content outlives `request`, so the sheet doesn't go blank as it slides out.
   const [shown, setShown] = useState(request);

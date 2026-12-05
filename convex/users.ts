@@ -1,5 +1,29 @@
+import type { Doc } from "./_generated/dataModel";
+import { query, type MutationCtx } from "./_generated/server";
 import { mutation } from "./writeServer";
 import { requireIdentity, requireTokenIdentifier } from "./authHelpers";
+
+export type CloudAccessState = "none" | "pending" | "approved";
+
+/** Pure: the cloud-sync access state a users row implies. */
+export function cloudAccessState(user: Pick<Doc<"users">, "cloudAccess" | "cloudAccessRequestedAt"> | null) {
+  if (user?.cloudAccess === true) return "approved" as const;
+  if (user?.cloudAccessRequestedAt !== undefined) return "pending" as const;
+  return "none" as const;
+}
+
+type Identity = Awaited<ReturnType<typeof requireIdentity>>;
+
+function userFieldsFrom(identity: Identity) {
+  return {
+    tokenIdentifier: identity.tokenIdentifier,
+    email: identity.email,
+    image: identity.pictureUrl,
+    name:
+      identity.name ??
+      (typeof identity.email === "string" ? identity.email.split("@")[0] : undefined),
+  };
+}
 
 export const store = mutation({
   args: {},
@@ -11,14 +35,7 @@ export const store = mutation({
       .withIndex("by_token", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
       .unique();
 
-    const userFields = {
-      tokenIdentifier: identity.tokenIdentifier,
-      email: identity.email,
-      image: identity.pictureUrl,
-      name:
-        identity.name ??
-        (typeof identity.email === "string" ? identity.email.split("@")[0] : undefined),
-    };
+    const userFields = userFieldsFrom(identity);
 
     if (existingUser) {
       await ctx.db.patch(existingUser._id, userFields);
@@ -29,6 +46,132 @@ export const store = mutation({
   },
 });
 
+/**
+ * Records a cloud-sync request from a signed-in local-mode user. Idempotent:
+ * the first request time is kept, and an approved user stays approved.
+ * Approval itself is a manual `cloudAccess: true` flip in the dashboard.
+ */
+export const requestCloudAccess = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const identity = await requireIdentity(ctx);
+    const existingUser = await ctx.db
+      .query("users")
+      .withIndex("by_token", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
+      .unique();
+
+    if (!existingUser) {
+      const requestedAt = Date.now();
+      await ctx.db.insert("users", { ...userFieldsFrom(identity), cloudAccessRequestedAt: requestedAt });
+      return { state: "pending" as const, requestedAt };
+    }
+
+    const state = cloudAccessState(existingUser);
+    if (state !== "none") {
+      return { state, requestedAt: existingUser.cloudAccessRequestedAt };
+    }
+
+    const requestedAt = Date.now();
+    await ctx.db.patch(existingUser._id, { cloudAccessRequestedAt: requestedAt });
+    return { state: "pending" as const, requestedAt };
+  },
+});
+
+/** The signed-in user's cloud-sync state. Reads one row by index. */
+export const getAccessState = query({
+  args: {},
+  handler: async (ctx) => {
+    const tokenIdentifier = await requireTokenIdentifier(ctx);
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_token", (q) => q.eq("tokenIdentifier", tokenIdentifier))
+      .unique();
+    return { state: cloudAccessState(user), requestedAt: user?.cloudAccessRequestedAt };
+  },
+});
+
+const LEGACY_TABLES = [
+  "tasks",
+  "integrations",
+  "syncCursors",
+  "externalTaskMappings",
+  "reviewQueue",
+  "syncRuns",
+] as const;
+
+type LegacyTable = (typeof LEGACY_TABLES)[number];
+
+/**
+ * Gives every ownerless row in one table to `tokenIdentifier`. Reads through
+ * the table's owner-leading index (a missing field indexes as undefined)
+ * instead of scanning the whole table. Returns how many rows it adopted.
+ */
+async function adoptUnownedRows(ctx: MutationCtx, table: LegacyTable, tokenIdentifier: string) {
+  const owner = { ownerTokenIdentifier: tokenIdentifier };
+  let adopted = 0;
+  switch (table) {
+    case "tasks":
+      for (const row of await ctx.db
+        .query("tasks")
+        .withIndex("by_owner", (q) => q.eq("ownerTokenIdentifier", undefined))
+        .collect()) {
+        await ctx.db.patch(row._id, owner);
+        adopted += 1;
+      }
+      return adopted;
+    case "integrations":
+      for (const row of await ctx.db
+        .query("integrations")
+        .withIndex("by_owner_provider", (q) => q.eq("ownerTokenIdentifier", undefined))
+        .collect()) {
+        await ctx.db.patch(row._id, owner);
+        adopted += 1;
+      }
+      return adopted;
+    case "syncCursors":
+      for (const row of await ctx.db
+        .query("syncCursors")
+        .withIndex("by_owner_provider", (q) => q.eq("ownerTokenIdentifier", undefined))
+        .collect()) {
+        await ctx.db.patch(row._id, owner);
+        adopted += 1;
+      }
+      return adopted;
+    case "externalTaskMappings":
+      for (const row of await ctx.db
+        .query("externalTaskMappings")
+        .withIndex("by_owner_provider_external_id", (q) => q.eq("ownerTokenIdentifier", undefined))
+        .collect()) {
+        await ctx.db.patch(row._id, owner);
+        adopted += 1;
+      }
+      return adopted;
+    case "reviewQueue":
+      for (const row of await ctx.db
+        .query("reviewQueue")
+        .withIndex("by_owner_status", (q) => q.eq("ownerTokenIdentifier", undefined))
+        .collect()) {
+        await ctx.db.patch(row._id, owner);
+        adopted += 1;
+      }
+      return adopted;
+    case "syncRuns":
+      for (const row of await ctx.db
+        .query("syncRuns")
+        .withIndex("by_owner_status", (q) => q.eq("ownerTokenIdentifier", undefined))
+        .collect()) {
+        await ctx.db.patch(row._id, owner);
+        adopted += 1;
+      }
+      return adopted;
+  }
+}
+
+/**
+ * One-time adoption of pre-auth rows that have no owner. Only an approved
+ * cloud user may adopt them: an unapproved sign-in (a local-mode user asking
+ * for sync) must never take ownership of someone else's legacy data.
+ */
 export const claimLegacyData = mutation({
   args: {},
   handler: async (ctx) => {
@@ -38,7 +181,7 @@ export const claimLegacyData = mutation({
       .withIndex("by_token", (q) => q.eq("tokenIdentifier", tokenIdentifier))
       .unique();
 
-    if (existingUser?.legacyDataClaimedAt) {
+    if (existingUser?.legacyDataClaimedAt || existingUser?.cloudAccess !== true) {
       return {
         claimed: false,
         skipped: true,
@@ -46,7 +189,7 @@ export const claimLegacyData = mutation({
     }
 
     const claimedAt = Date.now();
-    const counts = {
+    const counts: Record<LegacyTable, number> = {
       tasks: 0,
       integrations: 0,
       syncCursors: 0,
@@ -55,45 +198,11 @@ export const claimLegacyData = mutation({
       syncRuns: 0,
     };
 
-    for (const row of await ctx.db.query("tasks").collect()) {
-      if (row.ownerTokenIdentifier) continue;
-      await ctx.db.patch(row._id, { ownerTokenIdentifier: tokenIdentifier });
-      counts.tasks += 1;
+    for (const table of LEGACY_TABLES) {
+      counts[table] = await adoptUnownedRows(ctx, table, tokenIdentifier);
     }
 
-    for (const row of await ctx.db.query("integrations").collect()) {
-      if (row.ownerTokenIdentifier) continue;
-      await ctx.db.patch(row._id, { ownerTokenIdentifier: tokenIdentifier });
-      counts.integrations += 1;
-    }
-
-    for (const row of await ctx.db.query("syncCursors").collect()) {
-      if (row.ownerTokenIdentifier) continue;
-      await ctx.db.patch(row._id, { ownerTokenIdentifier: tokenIdentifier });
-      counts.syncCursors += 1;
-    }
-
-    for (const row of await ctx.db.query("externalTaskMappings").collect()) {
-      if (row.ownerTokenIdentifier) continue;
-      await ctx.db.patch(row._id, { ownerTokenIdentifier: tokenIdentifier });
-      counts.externalTaskMappings += 1;
-    }
-
-    for (const row of await ctx.db.query("reviewQueue").collect()) {
-      if (row.ownerTokenIdentifier) continue;
-      await ctx.db.patch(row._id, { ownerTokenIdentifier: tokenIdentifier });
-      counts.reviewQueue += 1;
-    }
-
-    for (const row of await ctx.db.query("syncRuns").collect()) {
-      if (row.ownerTokenIdentifier) continue;
-      await ctx.db.patch(row._id, { ownerTokenIdentifier: tokenIdentifier });
-      counts.syncRuns += 1;
-    }
-
-    if (existingUser) {
-      await ctx.db.patch(existingUser._id, { legacyDataClaimedAt: claimedAt });
-    }
+    await ctx.db.patch(existingUser._id, { legacyDataClaimedAt: claimedAt });
 
     return {
       claimed: true,

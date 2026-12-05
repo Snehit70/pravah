@@ -1,0 +1,179 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const storage = new Map<string, string>();
+
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => {
+      storage.set(key, value);
+    }),
+    removeItem: vi.fn(async (key: string) => {
+      storage.delete(key);
+    }),
+  },
+}));
+
+import {
+  cancelSyncRequest,
+  checkDelay,
+  checkSyncRequest,
+  loadSyncRequest,
+  requestSync,
+  resetSyncRequestForTests,
+  SYNC_REQUEST_KEY,
+  type SyncRequestCloud,
+  type SyncRequestDeps,
+} from "../lib/syncRequest";
+
+type Answer = Awaited<ReturnType<SyncRequestCloud["accessState"]>>;
+
+/** A fake account and server. `answer` is what the server says next. */
+function fakeDeps(options: { email?: string | null; answer?: Answer } = {}) {
+  const fake = {
+    now: 1_000_000,
+    email: options.email === undefined ? "me@example.com" : options.email,
+    answer: options.answer ?? ({ state: "pending", requestedAt: 900_000 } as Answer),
+    online: true,
+    failNext: false,
+    signedIn: false,
+    signOuts: 0,
+    calls: 0,
+    beforeAnswer: null as null | (() => Promise<void>),
+  };
+  const deps: SyncRequestDeps = {
+    async signIn() {
+      if (!fake.email) return null;
+      fake.signedIn = true;
+      return fake.email;
+    },
+    async cloud() {
+      if (!fake.online || !fake.signedIn) return null;
+      const reply = async () => {
+        fake.calls += 1;
+        await fake.beforeAnswer?.();
+        if (fake.failNext) {
+          fake.failNext = false;
+          throw new Error("server error");
+        }
+        return fake.answer;
+      };
+      return { requestAccess: reply, accessState: reply };
+    },
+    async signOut() {
+      fake.signedIn = false;
+      fake.signOuts += 1;
+    },
+    now: () => fake.now,
+  };
+  return { fake, deps };
+}
+
+beforeEach(() => {
+  storage.clear();
+  resetSyncRequestForTests();
+});
+
+describe("sync request", () => {
+  it("does nothing when the user backs out of Google sign-in", async () => {
+    const { fake, deps } = fakeDeps({ email: null });
+    expect(await requestSync(deps)).toBeNull();
+    expect(fake.calls).toBe(0);
+    expect(await loadSyncRequest()).toEqual({ status: "none" });
+  });
+
+  it("records a pending request and keeps it across launches", async () => {
+    const { deps } = fakeDeps();
+    const request = await requestSync(deps);
+    expect(request).toEqual({
+      status: "pending",
+      email: "me@example.com",
+      requestedAt: 900_000,
+      nextCheckAt: 1_000_000 + checkDelay(0),
+      checks: 0,
+    });
+
+    resetSyncRequestForTests();
+    expect(await loadSyncRequest()).toEqual(request);
+  });
+
+  it("signs out and saves nothing when the request fails", async () => {
+    const { fake, deps } = fakeDeps();
+    fake.failNext = true;
+    await expect(requestSync(deps)).rejects.toThrow("server error");
+    expect(fake.signedIn).toBe(false);
+    expect(storage.has(SYNC_REQUEST_KEY)).toBe(false);
+  });
+
+  it("asks the server only when the backoff allows, unless forced", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    const calls = fake.calls;
+
+    fake.now += checkDelay(0) - 1;
+    await checkSyncRequest(deps);
+    expect(fake.calls).toBe(calls);
+
+    await checkSyncRequest(deps, { force: true });
+    expect(fake.calls).toBe(calls + 1);
+
+    // Each answer that stays pending doubles the wait.
+    const after = await loadSyncRequest();
+    expect(after).toMatchObject({ status: "pending", checks: 1, nextCheckAt: fake.now + checkDelay(1) });
+    expect(checkDelay(1)).toBe(2 * checkDelay(0));
+    expect(checkDelay(100)).toBe(6 * 60 * 60_000);
+  });
+
+  it("turns approved when the server says so", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.answer = { state: "approved", requestedAt: 900_000 };
+    fake.now += checkDelay(0);
+    expect(await checkSyncRequest(deps)).toMatchObject({ status: "approved", email: "me@example.com" });
+    // An approved request is not checked again.
+    const calls = fake.calls;
+    await checkSyncRequest(deps, { force: true });
+    expect(fake.calls).toBe(calls);
+  });
+
+  it("counts a failed or offline check and keeps the request", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.failNext = true;
+    expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 1 });
+    fake.online = false;
+    expect(await checkSyncRequest(deps, { force: true })).toMatchObject({ status: "pending", checks: 2 });
+  });
+
+  it("forgets the request and signs out when the server has none", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.answer = { state: "none" };
+    expect(await checkSyncRequest(deps, { force: true })).toEqual({ status: "none" });
+    expect(fake.signedIn).toBe(false);
+    expect(storage.has(SYNC_REQUEST_KEY)).toBe(false);
+  });
+
+  it("cancels: signs out and forgets the request", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    await cancelSyncRequest(deps);
+    expect(fake.signOuts).toBe(1);
+    expect(await loadSyncRequest()).toEqual({ status: "none" });
+    expect(storage.has(SYNC_REQUEST_KEY)).toBe(false);
+  });
+
+  it("keeps a cancel made while a check was in flight", async () => {
+    const { fake, deps } = fakeDeps();
+    await requestSync(deps);
+    fake.answer = { state: "approved", requestedAt: 900_000 };
+    fake.beforeAnswer = () => cancelSyncRequest(deps);
+    expect(await checkSyncRequest(deps, { force: true })).toEqual({ status: "none" });
+    expect(storage.has(SYNC_REQUEST_KEY)).toBe(false);
+  });
+
+  it("reads a damaged stored value as no request", async () => {
+    storage.set(SYNC_REQUEST_KEY, "{not json");
+    expect(await loadSyncRequest()).toEqual({ status: "none" });
+  });
+});

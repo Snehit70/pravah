@@ -30,7 +30,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useMutation } from "convex/react";
+import { useStoreMutation } from "../store";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
 import { colors, fonts, motion, radii, spacing, typography } from "../theme/tokens";
@@ -237,12 +237,12 @@ export function Kairo({
     return () => clearTimeout(timeout);
   }, [copyFeedback]);
 
-  const addTaskMutation = useMutation(api.tasks.addTask);
-  const moveTaskMutation = useMutation(api.tasks.moveTask);
-  const completeTaskMutation = useMutation(api.tasks.completeTask);
-  const reopenTaskMutation = useMutation(api.tasks.reopenTask);
-  const unscheduleTaskMutation = useMutation(api.tasks.unscheduleTask);
-  const softDeleteTaskMutation = useMutation(api.tasks.softDeleteTask);
+  const addTaskMutation = useStoreMutation(api.tasks.addTask);
+  const moveTaskMutation = useStoreMutation(api.tasks.moveTask);
+  const completeTaskMutation = useStoreMutation(api.tasks.completeTask);
+  const reopenTaskMutation = useStoreMutation(api.tasks.reopenTask);
+  const unscheduleTaskMutation = useStoreMutation(api.tasks.unscheduleTask);
+  const softDeleteTaskMutation = useStoreMutation(api.tasks.softDeleteTask);
   const { goals } = useGoals();
   const goalLinks = useGoalLinks();
 

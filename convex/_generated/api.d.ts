@@ -34,6 +34,7 @@ import type * as httpContracts from "../httpContracts.js";
 import type * as httpResponses from "../httpResponses.js";
 import type * as index from "../index.js";
 import type * as intake from "../intake.js";
+import type * as localImport from "../localImport.js";
 import type * as mobileReleases from "../mobileReleases.js";
 import type * as origins from "../origins.js";
 import type * as overdueReflow from "../overdueReflow.js";
@@ -88,6 +89,7 @@ declare const fullApi: ApiFromModules<{
   httpResponses: typeof httpResponses;
   index: typeof index;
   intake: typeof intake;
+  localImport: typeof localImport;
   mobileReleases: typeof mobileReleases;
   origins: typeof origins;
   overdueReflow: typeof overdueReflow;

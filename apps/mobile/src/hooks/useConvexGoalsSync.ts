@@ -1,13 +1,13 @@
 import { useEffect, useRef } from "react";
-import { useMutation, useQuery } from "convex/react";
+import { useStoreMutation, useStoreQuery } from "../store";
 import { api } from "../../../../convex/_generated/api";
 import { goalsStore, dedupeById } from "../lib/goalsStorage";
 import { goalLinksStore } from "../lib/goalLinks";
 
 export function useConvexGoalsSync(isAuthenticated: boolean) {
-  const serverGoals = useQuery(api.goals.list, isAuthenticated ? {} : "skip");
-  const serverLinks = useQuery(api.goals.listLinks, isAuthenticated ? {} : "skip");
-  const bulkUpsertGoals = useMutation(api.goals.bulkUpsert);
+  const serverGoals = useStoreQuery(api.goals.list, isAuthenticated ? {} : "skip");
+  const serverLinks = useStoreQuery(api.goals.listLinks, isAuthenticated ? {} : "skip");
+  const bulkUpsertGoals = useStoreMutation(api.goals.bulkUpsert);
   const migratedRef = useRef(false);
 
   useEffect(() => {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from "react-native";
 import { BlurTargetView, BlurView } from "expo-blur";
-import { useAction, useConvexAuth, useMutation, useQuery } from "convex/react";
+import { useStoreAction, useStoreAuth, useStoreMutation, useStoreQuery } from "../store";
+import { linkDeviceGoogleAccountRef, ONE_GOOGLE_ACCOUNT } from "../store/local/localGoogleOverrides";
+import { useCloudFeatures } from "../lib/workspaceMode";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../../convex/_generated/api";
 import type { Id } from "../../../../convex/_generated/dataModel";
@@ -102,34 +104,71 @@ function accessLabel(capabilities: readonly GoogleCapability[]): string {
  * route, so state that must outlive navigation (the Gmail scan) is kept at
  * module level.
  * Linking runs through Google's consent page in the browser; the account list
- * is a reactive query, so it updates on its own when that flow finishes.
+ * is a reactive query, so it updates on its own when that flow finishes. A
+ * local workspace signs in to Google on the phone instead and keeps one
+ * account; more need sync.
  */
 export function GoogleAccountsSection({ showToast, review, view, onOpenView }: Props) {
   // Skip while signed out so a session ending under an open Settings sheet
   // does not throw from the query.
-  const { isAuthenticated } = useConvexAuth();
-  const data = useQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
+  const { isAuthenticated } = useStoreAuth();
+  const data = useStoreQuery(api.googleAccounts.list, isAuthenticated ? {} : "skip");
   // Same arguments as GmailReviewSection, so both share one subscription.
-  const pendingReview = useQuery(
+  const pendingReview = useStoreQuery(
     api.sync.listReviewQueue,
     isAuthenticated ? { status: "pending", provider: "gmail", limit: 25 } : "skip"
   );
-  const createLinkUrl = useAction(api.googleAccounts.createLinkUrl);
+  const cloud = useCloudFeatures();
+  const createLinkUrl = useStoreAction(api.googleAccounts.createLinkUrl);
+  const linkOnDevice = useStoreMutation(linkDeviceGoogleAccountRef);
   const [chooserOpen, setChooserOpen] = useState(false);
   const [chosen, setChosen] = useState<GoogleCapability[]>(["calendar", "gmail"]);
   const [opening, setOpening] = useState(false);
   const [expandedId, setExpandedId] = useState<Id<"googleAccounts"> | null>(null);
   const [importRequest, setImportRequest] = useState<CalendarImportRequest | null>(null);
   const importSeq = useRef(0);
-  const scanMail = useAction(api.gmailScan.scan);
+  const scanMail = useStoreAction(api.gmailScan.scan);
   const { scanning, message: scanMessage } = useSyncExternalStore(subscribeScan, getScanState);
   const [range, setRange] = useState<CalendarImportRequest["range"]>("today");
+
+  const accounts = data?.accounts ?? [];
+
+  const linkLocally = useCallback(
+    async (capabilities: GoogleCapability[], accountId?: Id<"googleAccounts">) => {
+      const linked = accountId ? accounts.find((account) => account._id === accountId) : undefined;
+      // Keep what the account already reads: the phone's grant covers both.
+      const wanted = [...new Set([...(linked?.capabilities ?? []), ...capabilities])];
+      const { connectGoogleOnDevice } = await import("../store/local/deviceGoogle");
+      const signedIn = await connectGoogleOnDevice({ capabilities: wanted, reuseEmail: linked?.email });
+      if (!signedIn) return;
+      try {
+        await linkOnDevice(signedIn);
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(ONE_GOOGLE_ACCOUNT)) {
+          showToast({
+            kind: "error",
+            message: linked ? `Choose ${linked.email}, the linked account.` : "This device keeps one Google account.",
+          });
+          haptic.error();
+          return;
+        }
+        throw error;
+      }
+      setChooserOpen(false);
+      haptic.success();
+    },
+    [accounts, linkOnDevice, showToast]
+  );
 
   const startLink = useCallback(
     async (capabilities: GoogleCapability[], accountId?: Id<"googleAccounts">) => {
       if (opening || capabilities.length === 0) return;
       setOpening(true);
       try {
+        if (!cloud) {
+          await linkLocally(capabilities, accountId);
+          return;
+        }
         const { url } = await createLinkUrl({ capabilities, accountId, returnTo: "mobile" });
         await Linking.openURL(url);
         setChooserOpen(false);
@@ -141,10 +180,9 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
         setOpening(false);
       }
     },
-    [createLinkUrl, opening, showToast]
+    [cloud, createLinkUrl, linkLocally, opening, showToast]
   );
 
-  const accounts = data?.accounts ?? [];
   const calendars = calendarCount(accounts);
   const hasCalendar = accounts.some((account) => account.capabilities.includes("calendar"));
   const mailAccounts = gmailAccountCount(accounts);
@@ -191,6 +229,7 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
     <LinkChooser
       chosen={chosen}
       opening={opening}
+      onDevice={!cloud}
       onToggle={(capability) =>
         setChosen((current) =>
           current.includes(capability) ? current.filter((c) => c !== capability) : [...current, capability]
@@ -465,16 +504,20 @@ export function GoogleAccountsSection({ showToast, review, view, onOpenView }: P
           </View>
         ))}
         <View style={styles.divider} />
-        {chooser ?? (
-          <Pressable
-            onPress={openChooser}
-            accessibilityRole="button"
-            accessibilityLabel="Link another Google account"
-            style={({ pressed }) => [styles.accentButton, styles.fullButton, pressed && styles.pressed]}
-          >
-            <PlusIcon color={colors.textInverse} size={15} />
-            <Text style={styles.accentButtonText}>Link another account</Text>
-          </Pressable>
+        {!cloud ? (
+          <Text style={styles.help}>More Google accounts: sync to unlock.</Text>
+        ) : (
+          (chooser ?? (
+            <Pressable
+              onPress={openChooser}
+              accessibilityRole="button"
+              accessibilityLabel="Link another Google account"
+              style={({ pressed }) => [styles.accentButton, styles.fullButton, pressed && styles.pressed]}
+            >
+              <PlusIcon color={colors.textInverse} size={15} />
+              <Text style={styles.accentButtonText}>Link another account</Text>
+            </Pressable>
+          ))
         )}
       </View>
       {importSheet}
@@ -515,12 +558,15 @@ function SyncNavRow({
 function LinkChooser({
   chosen,
   opening,
+  onDevice,
   onToggle,
   onCancel,
   onContinue,
 }: {
   chosen: GoogleCapability[];
   opening: boolean;
+  /** Local workspace: the phone signs in, and nothing goes to a server. */
+  onDevice: boolean;
   onToggle: (capability: GoogleCapability) => void;
   onCancel: () => void;
   onContinue: () => void;
@@ -554,6 +600,9 @@ function LinkChooser({
           </Pressable>
         );
       })}
+      {onDevice ? (
+        <Text style={styles.help}>Your phone talks to Google directly. Nothing goes through a Pravah server.</Text>
+      ) : null}
       <Text style={styles.help}>
         Google will say Pravah isn't verified. That's expected for this app; choose Continue.
       </Text>
@@ -724,7 +773,7 @@ function AccountRow({
 
 function UnlinkAction({ account, showToast }: { account: Account; showToast: ShowToast }) {
   const confirm = useConfirm();
-  const unlink = useAction(api.googleAccounts.unlink);
+  const unlink = useStoreAction(api.googleAccounts.unlink);
   const [unlinking, setUnlinking] = useState(false);
 
   const handleUnlink = async () => {
@@ -815,8 +864,8 @@ function CalendarChecklist({
   selectedIds: string[];
   showToast: ShowToast;
 }) {
-  const listCalendars = useAction(api.googleAccounts.listCalendars);
-  const setCalendars = useMutation(api.googleAccounts.setCalendars);
+  const listCalendars = useStoreAction(api.googleAccounts.listCalendars);
+  const setCalendars = useStoreMutation(api.googleAccounts.setCalendars);
   const [calendars, setCalendarOptions] = useState<CalendarOption[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   // Optimistic selection; the server copy wins once it changes.

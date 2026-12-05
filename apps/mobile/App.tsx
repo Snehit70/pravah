@@ -8,6 +8,7 @@ import {
   Appearance,
   AppState,
   BackHandler,
+  Modal,
   Pressable,
   Share,
   StyleSheet,
@@ -18,7 +19,37 @@ import {
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import Animated, { Easing, FadeIn, withTiming } from "react-native-reanimated";
-import { useAction, useConvex, useMutation, useQuery, usePaginatedQuery } from "convex/react";
+import {
+  selectStore,
+  type PravahStore,
+  useStoreAction,
+  useStoreClient,
+  useStoreMutation,
+  useStorePaginatedQuery,
+  useStoreQuery,
+} from "./src/store";
+import { convexStore } from "./src/store/convexStore";
+import { CloudSessionSource } from "./src/lib/sessionSource";
+import { closeLocalWorkspace, deleteLocalWorkspace, openLocalWorkspace } from "./src/store/local/localWorkspace";
+import { uploadLocally } from "./src/store/local/localImageOverrides";
+import {
+  ActiveWorkspaceContext,
+  loadWorkspaceMode,
+  resetWorkspaceMode,
+  setWorkspaceMode,
+  useCloudFeatures,
+  useWorkspaceMode,
+  type WorkspaceMode,
+} from "./src/lib/workspaceMode";
+import { useConfirm } from "./src/hooks/useConfirm";
+import {
+  cancelSyncRequest,
+  checkSyncRequest,
+  completeSyncRequest,
+  loadSyncRequest,
+  resetSyncRequest,
+} from "./src/lib/syncRequest";
+import type { UploadProgress } from "./src/lib/syncUpload";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { authStorageReady } from "./src/lib/auth-client";
@@ -104,7 +135,14 @@ import { hasPriorityBoundaryViolation } from "./src/lib/taskLifecycle";
 import type { BulkTaskInput } from "./src/lib/bulkTaskCapture";
 import { resolveStartupTab } from "./src/lib/tabOrder";
 import { feedback } from "./src/lib/feedback";
-import { createTaskImageCoordinator } from "./src/lib/taskImageCoordinator";
+import { createTaskImageCoordinator, MAX_TASK_IMAGE_COUNT } from "./src/lib/taskImageCoordinator";
+import {
+  asyncStorageImageMoveStore,
+  runImageMove,
+  stageImageMove,
+  type AddMovedImage,
+  type ImageMoveFiles,
+} from "./src/lib/imageMove";
 import { buildTaskMetadataExport } from "./src/lib/task-metadata-export";
 import {
   acquireTaskImageSource,
@@ -113,8 +151,10 @@ import {
   normalizeTaskImage,
   deleteLocalTaskImage,
   downloadLocalTaskImage,
+  holdLocalTaskImageForMove,
   persistTaskImageSource,
   readLocalTaskImage,
+  removeHeldTaskImage,
   removeTaskImageSource,
   resolveTaskImageSource,
   uploadPreparedTaskImage,
@@ -181,9 +221,17 @@ function tabEnter() {
 
 // ── Main App ───────────────────────────────────────────────────────────
 
+// Until local mode ships to everyone (it must reach parity first), only dev
+// builds and builds with EXPO_PUBLIC_PRAVAH_LOCAL_MODE=1 offer it.
+const LOCAL_MODE_ENTRY = __DEV__ || process.env.EXPO_PUBLIC_PRAVAH_LOCAL_MODE === "1";
+
 function MobileApp() {
   const { markInteractive } = useObserve();
-  const convex = useConvex();
+  const convex = useStoreClient();
+  const confirm = useConfirm();
+  // False in local mode: Google and agent features need the cloud.
+  const cloudFeatures = useCloudFeatures();
+  const storedWorkspaceMode = useWorkspaceMode();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const tabEnterAnimation = reducedMotion ? undefined : tabEnter;
@@ -280,6 +328,56 @@ function MobileApp() {
     handleSignOut: googleSignOut,
   } = useGoogleAuth({ googleWebClientId, googleIosClientId, showToast });
 
+  const handleUseWithoutAccount = useCallback(async () => {
+    const accepted = await confirm({
+      title: "Use Pravah without an account?",
+      message:
+        "Tasks and Goals stay only on this phone. Already use Pravah? Continue with Google instead to keep your data.",
+      confirmLabel: "Use on this phone",
+    });
+    if (!accepted) return;
+    mobileLogger.info("workspace_mode_chosen", { mode: "local" });
+    await setWorkspaceMode("local");
+  }, [confirm]);
+
+  // Installs from before local mode stored no choice. A cloud session is the
+  // choice; record it so the sign-in screen is skipped on the next launch.
+  const sessionKind = session?.kind;
+  useEffect(() => {
+    if (storedWorkspaceMode === null && sessionKind === "cloud") {
+      void setWorkspaceMode("cloud");
+    }
+  }, [sessionKind, storedWorkspaceMode]);
+
+  // A local workspace that asked for sync checks the answer when the app
+  // comes to the foreground (with backoff while it stays pending). Nothing
+  // else in local mode talks to Pravah's servers.
+  const isLocalWorkspace = storedWorkspaceMode === "local";
+  useEffect(() => {
+    if (!isLocalWorkspace) return;
+    let cancelled = false;
+    const check = async () => {
+      try {
+        if ((await loadSyncRequest()).status !== "pending") return;
+        const { syncRequestDeps } = await import("./src/lib/syncRequestCloud");
+        const next = await checkSyncRequest(syncRequestDeps);
+        if (!cancelled && next.status === "approved") {
+          showToast({ kind: "info", message: "Sync approved. See Settings, Account." });
+        }
+      } catch (error) {
+        mobileLogger.warn("sync_request_check_failed", { errorType: classifyError(error) });
+      }
+    };
+    void check();
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") void check();
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [isLocalWorkspace, showToast]);
+
   // ── Notifications ────────────────────────────────────────────────────
 
   const {
@@ -294,14 +392,14 @@ function MobileApp() {
 
   const [laterDatesRequested, setLaterDatesRequested] = useState(false);
   const [selectedGoalForTasks, setSelectedGoalForTasks] = useState<string | null>(null);
-  const progressSummary = useQuery(api.goalProgress.list, session ? {} : "skip");
-  const prepareProgress = useMutation(api.goalProgress.prepare);
+  const progressSummary = useStoreQuery(api.goalProgress.list, session ? {} : "skip");
+  const prepareProgress = useStoreMutation(api.goalProgress.prepare);
   const progressReady = progressSummary?.ready;
   useEffect(() => {
     if (session && progressReady === false) void prepareProgress({}).catch(error =>
       mobileLogger.warn("goal_progress_prepare_failed", {errorType: classifyError(error)}));
   }, [session, progressReady, prepareProgress]);
-  const goalDetails = usePaginatedQuery(api.goals.listTasks,
+  const goalDetails = useStorePaginatedQuery(api.goals.listTasks,
     session && activeTab === "goals" && selectedGoalForTasks ? {goalClientId: selectedGoalForTasks} : "skip",
     {initialNumItems: 50});
   // The timeline subscribes to overdue + the next 14 days. Later dates are a
@@ -348,9 +446,9 @@ function MobileApp() {
       activeTab === "goals" ||
       activeTab === "insights",
   });
-  const taskImageBudgetStatus = useQuery(
+  const taskImageBudgetStatus = useStoreQuery(
     api.taskImageBudget.getOwnerBudgetStatus,
-    session && isAuthStorageReady ? {} : "skip"
+    session && cloudFeatures && isAuthStorageReady ? {} : "skip"
   );
 
   // Until later dates arrive, live data covers only the near window: the
@@ -364,7 +462,8 @@ function MobileApp() {
   const { snapshot: workspaceSnapshot, isHydrated: isWorkspaceSnapshotHydrated, clearSnapshot } =
     useWorkspaceSnapshot({
       canHydrate: hasCachedSessionHint,
-      shouldPersist: Boolean(session) && hasLiveWorkspaceData,
+      // Local data loads from the device in milliseconds; no snapshot needed.
+      shouldPersist: session?.kind === "cloud" && hasLiveWorkspaceData,
       inboxTasks,
       scheduledTasks,
       completedTasks,
@@ -438,21 +537,21 @@ function MobileApp() {
   }
   const visibleProgressData = progressData?.ownerScope === progressOwner ? progressData : null;
 
-  const addTaskMutation = useMutation(api.tasks.addTask);
-  const addTaskImagesMutation = useMutation(api.taskImages.addTaskImages);
-  const markTaskImageUploadFailedMutation = useMutation(api.taskImages.markUploadFailed);
-  const discardUnclaimedUploadMutation = useMutation(api.taskImages.discardUnclaimedUpload);
-  const stageTaskImageMutation = useMutation(api.taskImages.stageImageUpload);
-  const issueTaskImageGrant = useAction(api.taskImageActions.issueUploadGrant);
-  const reconcileTaskImageAttempt = useAction(api.taskImageActions.reconcileUploadAttempt);
-  const submitTaskImageResult = useAction(api.taskImageActions.submitUploadResult);
-  const resolveTaskImageAction = useAction(api.taskImageActions.resolveTaskImage);
-  const reorderTaskImagesMutation = useMutation(api.taskImages.reorderTaskImages);
-  const updateTaskImageCaptionMutation = useMutation(api.taskImages.updateTaskImageCaption);
-  const removeTaskImageMutation = useMutation(api.taskImages.removeTaskImage);
-  const restoreTaskImageMutation = useMutation(api.taskImages.restoreTaskImage);
-  const updateTaskMutation = useMutation(api.tasks.updateTask);
-  const completeTaskMutation = useMutation(api.tasks.completeTask);
+  const addTaskMutation = useStoreMutation(api.tasks.addTask);
+  const addTaskImagesMutation = useStoreMutation(api.taskImages.addTaskImages);
+  const markTaskImageUploadFailedMutation = useStoreMutation(api.taskImages.markUploadFailed);
+  const discardUnclaimedUploadMutation = useStoreMutation(api.taskImages.discardUnclaimedUpload);
+  const stageTaskImageMutation = useStoreMutation(api.taskImages.stageImageUpload);
+  const issueTaskImageGrant = useStoreAction(api.taskImageActions.issueUploadGrant);
+  const reconcileTaskImageAttempt = useStoreAction(api.taskImageActions.reconcileUploadAttempt);
+  const submitTaskImageResult = useStoreAction(api.taskImageActions.submitUploadResult);
+  const resolveTaskImageAction = useStoreAction(api.taskImageActions.resolveTaskImage);
+  const reorderTaskImagesMutation = useStoreMutation(api.taskImages.reorderTaskImages);
+  const updateTaskImageCaptionMutation = useStoreMutation(api.taskImages.updateTaskImageCaption);
+  const removeTaskImageMutation = useStoreMutation(api.taskImages.removeTaskImage);
+  const restoreTaskImageMutation = useStoreMutation(api.taskImages.restoreTaskImage);
+  const updateTaskMutation = useStoreMutation(api.tasks.updateTask);
+  const completeTaskMutation = useStoreMutation(api.tasks.completeTask);
   useHomeWidgetSync({
     signedIn: Boolean(session),
     sessionLoading,
@@ -463,14 +562,14 @@ function MobileApp() {
     accent: prefs.accentColor,
     theme: prefs.theme,
   });
-  const moveTaskMutation = useMutation(api.tasks.moveTask);
-  const unscheduleTaskMutation = useMutation(api.tasks.unscheduleTask);
-  const rescheduleTasksMutation = useMutation(api.tasks.rescheduleTasks);
-  const reopenTaskMutation = useMutation(api.tasks.reopenTask);
-  const softDeleteTaskMutation = useMutation(api.tasks.softDeleteTask);
-  const restoreTaskMutation = useMutation(api.tasks.restoreTask);
-  const applyOverdueReflowMutation = useMutation(api.overdueReflow.apply);
-  const undoOverdueReflowMutation = useMutation(api.overdueReflow.undo);
+  const moveTaskMutation = useStoreMutation(api.tasks.moveTask);
+  const unscheduleTaskMutation = useStoreMutation(api.tasks.unscheduleTask);
+  const rescheduleTasksMutation = useStoreMutation(api.tasks.rescheduleTasks);
+  const reopenTaskMutation = useStoreMutation(api.tasks.reopenTask);
+  const softDeleteTaskMutation = useStoreMutation(api.tasks.softDeleteTask);
+  const restoreTaskMutation = useStoreMutation(api.tasks.restoreTask);
+  const applyOverdueReflowMutation = useStoreMutation(api.overdueReflow.apply);
+  const undoOverdueReflowMutation = useStoreMutation(api.overdueReflow.undo);
   const taskImageCoordinator = useMemo(
     () =>
       createTaskImageCoordinator({
@@ -510,8 +609,10 @@ function MobileApp() {
           }
           return { status: result.status, attempt: result.attempt };
         },
-        upload: uploadPreparedTaskImage,
-        abortUpload: ({ uploadId }) => abortPreparedTaskImageUpload(uploadId),
+        // Local mode keeps images on the phone: the upload is a no-op and
+        // the device marks the record ready (localImageOverrides.ts).
+        upload: cloudFeatures ? uploadPreparedTaskImage : uploadLocally,
+        abortUpload: cloudFeatures ? ({ uploadId }) => abortPreparedTaskImageUpload(uploadId) : undefined,
         discardUnclaimedUpload: ({ uploadId }) => discardUnclaimedUploadMutation({ uploadId }).then(() => undefined),
         verify: async (result) => {
           const startedAt = performance.now();
@@ -524,6 +625,7 @@ function MobileApp() {
           markTaskImageUploadFailedMutation({ uploadId, failureCode, attempt }).then(() => undefined),
       }),
     [
+      cloudFeatures,
       issueTaskImageGrant,
       reconcileTaskImageAttempt,
       markTaskImageUploadFailedMutation,
@@ -639,8 +741,67 @@ function MobileApp() {
       );
     }
   }, [taskImageCoordinator, workspaceTaskCorpus]);
+  // Images from a local workspace that moved to the cloud (imageMove.ts).
+  // Each goes through the same steps as a photo the user adds to a Task.
+  const addMovedImage = useCallback<AddMovedImage>(
+    async (cloudTaskId, image) => {
+      const taskId = cloudTaskId as Id<"tasks">;
+      const collection = await convex.query(api.taskImages.getTaskImageCollection, { taskId });
+      const slots = MAX_TASK_IMAGE_COUNT - collection.active.length;
+      if (slots <= 0) return "gone";
+      const selectedUploadIds = await taskImageCoordinator.select("photos", slots, {
+        kind: "photos",
+        uri: image.uri,
+        previewUri: image.uri,
+      });
+      const selection = new Set(selectedUploadIds);
+      const views = taskImageCoordinator.getViewStates().filter((view) => selection.has(view.uploadId));
+      const ready = views.filter((view) => view.state === "pending").map((view) => view.uploadId);
+      if (ready.length === 0) {
+        taskImageCoordinator.discardUploads(views.map((view) => view.uploadId));
+        throw new Error(taskImageCoordinator.getLastError() ?? "image_not_prepared");
+      }
+      const result = await addTaskImagesMutation({
+        taskId,
+        imageInputs: ready.map((uploadId) => (image.caption ? { uploadId, caption: image.caption } : { uploadId })),
+        expectedRevision: collection.revision,
+      });
+      if (result.stale) {
+        taskImageCoordinator.discardUploads(ready);
+        throw new Error("image_collection_changed");
+      }
+      taskImageCoordinator.associateUploadsWithTask(cloudTaskId, ready);
+      taskImageCoordinator.associateTaskImageOrder(
+        cloudTaskId,
+        result.active.map((active) => active.taskImageId),
+      );
+      void taskImageCoordinator.beginUploadAfterSave();
+      taskImageCoordinator.clearAfterSaveAndStay(selectedUploadIds);
+      return "added";
+    },
+    [addTaskImagesMutation, convex, taskImageCoordinator],
+  );
+  const imageMoveReady = cloudFeatures && Boolean(sessionUserId) && isDataBootstrapReady;
+  useEffect(() => {
+    if (!imageMoveReady) return;
+    const drain = () => {
+      void authStorageReady
+        .then(() => runImageMove(addMovedImage, imageMoveFiles, asyncStorageImageMoveStore))
+        .then((added) => {
+          if (added > 0) mobileLogger.info("local_sync_images_moved", { added });
+        })
+        .catch((error: unknown) => {
+          mobileLogger.warn("local_sync_images_failed", { errorType: classifyError(error) });
+        });
+    };
+    drain();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") drain();
+    });
+    return () => subscription.remove();
+  }, [addMovedImage, imageMoveReady]);
   const [overduePreviewEnabled, setOverduePreviewEnabled] = useState(false);
-  const overduePreviewData = useQuery(
+  const overduePreviewData = useStoreQuery(
     api.overdueReflow.preview,
     session && overduePreviewEnabled ? { today } : "skip"
   );
@@ -682,9 +843,18 @@ function MobileApp() {
     await clearSnapshot();
     await clearHomeWidgets();
     await googleSignOut();
+    // Back to the sign-in screen, which offers both ways in again.
+    await setWorkspaceMode(null);
   }, [clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
 
   const handleWipeLocalData = useCallback(async () => {
+    if (session?.kind !== "cloud") {
+      // A local workspace has no account, except the one a sync request
+      // signed in with. Sign it out before the wipe forgets the request, so
+      // nothing is left that could boot into the cloud.
+      const { syncRequestDeps } = await import("./src/lib/syncRequestCloud");
+      await cancelSyncRequest(syncRequestDeps).catch(() => undefined);
+    }
     const { wipeLocalAppData } = await import("./src/lib/dataReset");
     await wipeLocalAppData();
     clearAllGoals();
@@ -693,8 +863,85 @@ function MobileApp() {
     setIsSettingsModalOpen(false);
     await clearSnapshot();
     await clearHomeWidgets();
-    await googleSignOut();
-  }, [clearAllGoals, clearSnapshot, googleSignOut, setIsSettingsModalOpen]);
+    if (session?.kind === "cloud") await googleSignOut();
+    resetSyncRequest();
+    // The wipe removed the stored mode, so this tree unmounts for the sign-in
+    // screen. A closed local store reads as loading until then.
+    resetWorkspaceMode();
+    await deleteLocalWorkspace();
+  }, [clearAllGoals, clearSnapshot, googleSignOut, session?.kind, setIsSettingsModalOpen]);
+
+  // Moves an approved local workspace to the cloud: uploads it, then remounts
+  // the app on the cloud tree. Until the switch, nothing local changes, so a
+  // failure leaves the workspace as it was and "Start sync" can run again.
+  const [syncUpload, setSyncUpload] = useState<UploadProgress | null>(null);
+  const handleStartSync = useCallback(async () => {
+    const accepted = await confirm({
+      title: "Move to the cloud?",
+      message:
+        "Your Tasks and Goals upload to your account, and Pravah keeps them in sync from then on. Images follow in the background. Link Gmail and Calendar again afterwards. Keep the app open until it finishes.",
+      confirmLabel: "Start sync",
+    });
+    if (!accepted) return;
+    setIsSettingsModalOpen(false);
+    setSyncUpload({ done: 0, total: 0 });
+    try {
+      const [{ authedCloudClient, syncRequestDeps }, { exportLocalWorkspaceRef }, { uploadWorkspace }] =
+        await Promise.all([
+          import("./src/lib/syncRequestCloud"),
+          import("./src/store/local/localUploadOverrides"),
+          import("./src/lib/syncUpload"),
+        ]);
+      let client = await authedCloudClient();
+      if (!client) {
+        // The session from the request ended. Sign in again to continue.
+        setSyncUpload(null);
+        if (!(await syncRequestDeps.signIn())) return;
+        setSyncUpload({ done: 0, total: 0 });
+        client = await authedCloudClient();
+        if (!client) throw new Error("Could not reach Pravah. Try again.");
+      }
+      const cloud = client;
+      const { runtime } = await openLocalWorkspace();
+      const workspace = await runtime.query(exportLocalWorkspaceRef, {});
+      const cloudIds = await uploadWorkspace(
+        workspace,
+        (batch) => cloud.mutation(api.localImport.importBatch, batch),
+        setSyncUpload,
+      );
+      // Images upload from the cloud workspace, after the switch.
+      const heldImages = await stageImageMove(workspace.images, cloudIds, imageMoveFiles, asyncStorageImageMoveStore);
+      mobileLogger.info("local_sync_uploaded", {
+        goals: workspace.goals.length,
+        tasks: workspace.tasks.length,
+        goalLinks: workspace.goalLinks.length,
+        images: workspace.images.length,
+        heldImages,
+      });
+
+      // The switch. Reminders, the snapshot and widgets name local task ids;
+      // the cloud workspace rebuilds them. The SQLite file stays on the phone
+      // as a rollback copy until a later release removes it.
+      const { cancelAllRemindersAsync } = await import("./src/lib/syncReminders");
+      await cancelAllRemindersAsync().catch(() => undefined);
+      await clearSnapshot();
+      await clearHomeWidgets();
+      await completeSyncRequest();
+      await setWorkspaceMode("cloud");
+      await closeLocalWorkspace();
+    } catch (error) {
+      setSyncUpload(null);
+      const { ConvexError } = await import("convex/values");
+      const notApproved = error instanceof ConvexError && error.data === "cloud_access_required";
+      mobileLogger.warn("local_sync_upload_failed", { errorType: classifyError(error), notApproved });
+      showToast({
+        kind: "error",
+        message: notApproved
+          ? "This account is not approved for sync."
+          : "Sync stopped before it finished. Nothing on this phone changed. Try again.",
+      });
+    }
+  }, [clearSnapshot, confirm, setIsSettingsModalOpen, showToast]);
 
   const handleExportTasks = useCallback(async () => {
     if (!session || !hasLiveWorkspaceData || shouldUseWorkspaceSnapshot) {
@@ -871,7 +1118,7 @@ function MobileApp() {
 
   // ── Toast / retry ───────────────────────────────────────────────────
 
-  const bulkSoftDeleteInboxTasksMutation = useMutation(api.tasks.bulkSoftDeleteInboxTasks);
+  const bulkSoftDeleteInboxTasksMutation = useStoreMutation(api.tasks.bulkSoftDeleteInboxTasks);
 
   const runRetryPayload = useCallback(
     async (payload: RetryPayload) => {
@@ -1024,8 +1271,8 @@ function MobileApp() {
     [deleteTask]
   );
 
-  const bulkCreateTasksMutation = useMutation(api.tasks.bulkCreateTasks);
-  const undoBulkCreateTasksMutation = useMutation(api.tasks.undoBulkCreateTasks);
+  const bulkCreateTasksMutation = useStoreMutation(api.tasks.bulkCreateTasks);
+  const undoBulkCreateTasksMutation = useStoreMutation(api.tasks.undoBulkCreateTasks);
 
   const handleBulkAddTasks = useCallback(
     async (tasks: BulkTaskInput[]) => {
@@ -1373,6 +1620,7 @@ function MobileApp() {
         canGoogleSignIn={canGoogleSignIn}
         isSigningIn={isSigningIn || isSigningOut}
         onGoogleSignIn={() => void handleGoogleSignIn()}
+        onUseWithoutAccount={LOCAL_MODE_ENTRY ? () => void handleUseWithoutAccount() : undefined}
         onOpenDiagnostics={() => void handleShareDiagnostics()}
       />
     );
@@ -1491,7 +1739,7 @@ function MobileApp() {
         </View>
       </View> : null}
 
-      <TaskImageBudgetNotice status={taskImageBudgetStatus} />
+      {cloudFeatures ? <TaskImageBudgetNotice status={taskImageBudgetStatus} /> : null}
 
       {/* Toast — floats over the content just under the header, so showing it
           never pushes the list down. */}
@@ -1921,7 +2169,7 @@ function MobileApp() {
       <SettingsSheet
         visible={isSettingsModalOpen}
         isAuthenticated={Boolean(session)}
-        accountEmail={session?.user.email}
+        accountEmail={session?.user.email ?? undefined}
         notificationPermissionState={notificationPermissionState}
         notificationsEnabled={notificationsEnabled}
         isNotificationsBusy={isNotificationsBusy}
@@ -1932,8 +2180,19 @@ function MobileApp() {
         onExportTasks={() => void handleExportTasks()}
         onExportDiagnostics={() => void handleShareDiagnostics()}
         onWipeLocalData={handleWipeLocalData}
+        onStartSync={() => void handleStartSync()}
         showToast={showToast}
       />
+      <Modal visible={syncUpload !== null} animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
+        <BootScreen
+          title="Moving your workspace to the cloud"
+          detail={
+            syncUpload && syncUpload.total > 0
+              ? `${syncUpload.done} of ${syncUpload.total} uploaded. Keep Pravah open.`
+              : "Keep Pravah open."
+          }
+        />
+      </Modal>
       <CompletedTaskSheet
         task={selectedCompletedTask}
         linkedGoalName={
@@ -2075,6 +2334,95 @@ function LaunchGate({ children }: { children: ReactNode }) {
   );
 }
 
+type LocalOpenState = { ownerId: string; store: PravahStore } | { error: Error } | null;
+
+const imageMoveFiles: ImageMoveFiles = {
+  hold: holdLocalTaskImageForMove,
+  remove: removeHeldTaskImage,
+};
+
+/**
+ * Mounts the workspace for this install's mode: the cloud tree under the
+ * Convex provider, or the local tree on the device's SQLite store. Local
+ * mode mounts no Convex provider at all, so it never opens a socket or asks
+ * the auth server for a session. Changing mode remounts the whole tree.
+ */
+function WorkspaceModeGate() {
+  const stored = useWorkspaceMode();
+  const mode: WorkspaceMode | undefined = stored === undefined ? undefined : (stored ?? "cloud");
+  const [local, setLocal] = useState<LocalOpenState>(null);
+  const [openAttempt, setOpenAttempt] = useState(0);
+  // A new visit to local mode must not render the store a wipe just closed.
+  const [lastMode, setLastMode] = useState(mode);
+  if (lastMode !== mode) {
+    setLastMode(mode);
+    setLocal(null);
+  }
+
+  useEffect(() => {
+    void loadWorkspaceMode();
+  }, []);
+
+  useEffect(() => {
+    if (mode !== "local") return;
+    let cancelled = false;
+    openLocalWorkspace().then(
+      (opened) => {
+        if (!cancelled) setLocal({ ownerId: opened.ownerId, store: opened.store });
+      },
+      (error: unknown) => {
+        if (!cancelled) setLocal({ error: error instanceof Error ? error : new Error(String(error)) });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, openAttempt]);
+
+  if (mode === undefined) return <BootScreen />;
+
+  if (mode === "cloud") {
+    // Idempotent: the tree below always renders against the store chosen here.
+    selectStore(convexStore);
+    return (
+      <ConvexClientProvider>
+        <CloudSessionSource>
+          <RootErrorBoundary>
+            <ConfirmProvider>
+              <MobileApp />
+            </ConfirmProvider>
+          </RootErrorBoundary>
+        </CloudSessionSource>
+      </ConvexClientProvider>
+    );
+  }
+
+  if (!local) return <BootScreen detail="Opening your workspace." />;
+  if ("error" in local) {
+    return (
+      <BootScreen
+        title="Could not open your workspace"
+        detail={local.error.message}
+        actionLabel="Retry"
+        onActionPress={() => {
+          setLocal(null);
+          setOpenAttempt((attempt) => attempt + 1);
+        }}
+      />
+    );
+  }
+  selectStore(local.store);
+  return (
+    <ActiveWorkspaceContext.Provider value={{ mode: "local", ownerId: local.ownerId }}>
+      <RootErrorBoundary>
+        <ConfirmProvider>
+          <MobileApp />
+        </ConfirmProvider>
+      </RootErrorBoundary>
+    </ActiveWorkspaceContext.Provider>
+  );
+}
+
 // ── Root ────────────────────────────────────────────────────────────────
 
 export default function App() {
@@ -2084,13 +2432,7 @@ export default function App() {
         <GestureHandlerRootView style={{ flex: 1 }}>
           <KeyboardProvider>
             <LaunchGate>
-              <ConvexClientProvider>
-                <RootErrorBoundary>
-                  <ConfirmProvider>
-                    <MobileApp />
-                  </ConfirmProvider>
-                </RootErrorBoundary>
-              </ConvexClientProvider>
+              <WorkspaceModeGate />
             </LaunchGate>
           </KeyboardProvider>
         </GestureHandlerRootView>

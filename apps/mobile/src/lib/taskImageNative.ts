@@ -454,6 +454,30 @@ export async function deleteLocalTaskImage(taskImageId: string): Promise<void> {
   }
 }
 
+const IMAGE_MOVE_DIRECTORY = "pravah-image-move";
+
+/** Copies a library image into the folder that holds images moving to the
+ *  cloud (imageMove.ts). Null when the library has no file for it. */
+export async function holdLocalTaskImageForMove(taskImageId: string): Promise<string | null> {
+  const source = await readLocalTaskImage(taskImageId);
+  if (!source) return null;
+  const directory = new Directory(Paths.document, IMAGE_MOVE_DIRECTORY);
+  directory.create({ idempotent: true, intermediates: true });
+  const destination = new File(directory, `${taskImageId}.${extensionForUri(source)}`);
+  await new File(source).copy(destination, { overwrite: true });
+  return destination.uri;
+}
+
+export async function removeHeldTaskImage(uri: string): Promise<void> {
+  const file = new File(uri);
+  if (file.exists) file.delete();
+}
+
+export function deleteHeldTaskImages(): void {
+  const directory = new Directory(Paths.document, IMAGE_MOVE_DIRECTORY);
+  if (directory.exists) directory.delete();
+}
+
 export function deleteLocalTaskImageLibrary(): void {
   const directory = new Directory(Paths.document, TASK_IMAGE_LIBRARY_DIRECTORY);
   if (!directory.exists) return;
