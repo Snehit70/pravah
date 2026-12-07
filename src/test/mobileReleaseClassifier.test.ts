@@ -32,7 +32,7 @@ describe("mobile release classification", () => {
 
   it("allows CLI/HTTP-only changes unlabelled and non-shipping or release-foundation under mobile-no-release", () => {
     expect(classifyMobileRelease({ changedFiles: ["packages/cli/src/commands.ts", "convex/http.ts"], labels: [] })).toEqual({ ok: true, classification: null, reasons: [] });
-    expect(classifyMobileRelease({ ...otaBase, labels: ["mobile-no-release"], changedFiles: ["apps/mobile/src/test/taskCard.test.tsx"] })).toMatchObject({ ok: true, classification: "mobile-no-release" });
+    expect(classifyMobileRelease({ ...otaBase, labels: ["mobile-no-release"], changedFiles: ["apps/mobile/src/test/taskCard.test.tsx", "apps/mobile/vitest.config.ts"] })).toMatchObject({ ok: true, classification: "mobile-no-release" });
     expect(classifyMobileRelease({ changedFiles: ["convex/mobileReleases.ts", "convex/schema.ts"], labels: ["mobile-no-release"] })).toMatchObject({ ok: true, classification: "mobile-no-release" });
   });
 });
