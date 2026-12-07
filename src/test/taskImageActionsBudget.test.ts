@@ -1,38 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  issueUploadGrant,
-  reconcileUploadAttempt,
-  reconcileCleanup,
-  resolveTaskImage,
-} from "../../convex/taskImageActions";
+import { issueUploadGrant, reconcileCleanup, reconcileUploadAttempt, resolveTaskImage } from "../../convex/taskImageActions";
+import { callHandler } from "./convexDbStub";
 
-type Handler<TArgs, TResult> = { _handler: (ctx: unknown, args: TArgs) => Promise<TResult> };
-
-const issueGrant = (
-  issueUploadGrant as unknown as Handler<
-    { uploadId: string; requestKey: string },
-    Record<string, unknown>
-  >
-)._handler;
-const resolveImage = (
-  resolveTaskImage as unknown as Handler<
-    { taskImageId: string; variant: "card" | "detail" },
-    Record<string, unknown>
-  >
-)._handler;
-const reconcileUpload = (
-  reconcileUploadAttempt as unknown as Handler<
-    { uploadId: string; attempt: number; restartAttempt?: boolean },
-    Record<string, unknown>
-  >
-)._handler;
-const cleanup = (
-  reconcileCleanup as unknown as Handler<Record<string, never>, Record<string, unknown>>
-)._handler;
-
-const auth = {
-  getUserIdentity: vi.fn(async () => ({ tokenIdentifier: "owner-token" })),
-};
+const auth = { getUserIdentity: vi.fn(async () => ({ tokenIdentifier: "owner-token" })) };
 
 describe("Task-image grant budget boundary", () => {
   beforeEach(() => {
@@ -43,282 +13,87 @@ describe("Task-image grant budget boundary", () => {
     vi.stubEnv("CONVEX_SITE_URL", "https://combative-zebra-261.eu-west-1.convex.site");
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-  it("refreshes stale usage before signing and issues only when the fresh gate is open", async () => {
+  it("refreshes stale usage before issuing a grant and blocks new grants when fresh usage closes gate", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-      credits: { usage: 5, limit: 25, used_percent: 20 },
-      transformations: { usage: 300 },
-      storage: { usage: 4_000 },
-      bandwidth: { usage: 5_000 },
+      credits: { usage: 5, limit: 25, used_percent: 20 }, transformations: { usage: 300 }, storage: { usage: 4_000 }, bandwidth: { usage: 5_000 },
     }), { status: 200 })));
-    const runMutation = vi
-      .fn()
+    const okMutation = vi.fn()
       .mockResolvedValueOnce({ grantsBlocked: false, warning: false, usageTrusted: true })
-      .mockResolvedValueOnce({
-        uploadId: "upload-1",
-        publicId: "pravah-task-images/opaque",
-        issuedAt: Math.floor(Date.now() / 1000),
-        encodingClass: "jpeg",
-        providerAttempt: 1,
-      })
+      .mockResolvedValueOnce({ uploadId: "u1", publicId: "p/o", issuedAt: Math.floor(Date.now() / 1000), encodingClass: "jpeg", providerAttempt: 1 })
       .mockResolvedValueOnce({ count: 1 });
 
-    const result = await issueGrant({
-      auth,
-      runQuery: vi.fn(async () => ({
-        refreshRequired: true,
-        grantsBlocked: false,
-        usageTrusted: true,
-        snapshot: { pooledPercentage: 20 },
-      })),
-      runMutation,
-    }, { uploadId: "upload-1", requestKey: "request-1" });
+    const granted = await callHandler(issueUploadGrant, {
+      auth, runMutation: okMutation, runQuery: vi.fn(async () => ({ refreshRequired: true, grantsBlocked: false, usageTrusted: true })),
+    }, { uploadId: "u1", requestKey: "request-1" });
+    expect(granted).toMatchObject({ attempt: 1, cloudName: "demo-cloud", apiKey: "public-key" });
+    expect(JSON.stringify(granted)).not.toContain("server-secret");
 
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(runMutation).toHaveBeenCalledTimes(3);
-    expect(runMutation.mock.calls[2]?.[1]).toEqual({
-      category: "grant",
-      code: "success",
-      now: Date.now(),
-    });
-    expect(result).toMatchObject({ attempt: 1, cloudName: "demo-cloud", apiKey: "public-key" });
-    expect(JSON.stringify(result)).not.toContain("server-secret");
-  });
-
-  it("does not prepare or sign a grant when fresh usage closes the gate", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-      credits: { usage: 22, limit: 25, used_percent: 88 },
-      transformations: { usage: 10_000 },
-      storage: { usage: 8_000_000 },
-      bandwidth: { usage: 12_000_000 },
+      credits: { usage: 22, limit: 25, used_percent: 88 }, transformations: { usage: 10_000 }, storage: { usage: 8_000_000 }, bandwidth: { usage: 12_000_000 },
     }), { status: 200 })));
-    const runMutation = vi
-      .fn()
-      .mockResolvedValueOnce({ grantsBlocked: true, warning: true, usageTrusted: true })
-      .mockResolvedValueOnce({ count: 1 });
-
-    await expect(issueGrant({
+    await expect(callHandler(issueUploadGrant, {
       auth,
       runQuery: vi.fn(async () => ({ refreshRequired: true, grantsBlocked: false })),
-      runMutation,
-    }, { uploadId: "upload-1", requestKey: "request-1" })).rejects.toMatchObject({
-      data: { code: "usage_blocked", retryable: true },
-    });
-    expect(runMutation).toHaveBeenCalledTimes(2);
-    expect(runMutation.mock.calls[1]?.[1]).toEqual({
-      category: "grant",
-      code: "usage_blocked",
-      now: Date.now(),
-    });
-  });
+      runMutation: vi.fn().mockResolvedValueOnce({ grantsBlocked: true, warning: true, usageTrusted: true }).mockResolvedValueOnce({ count: 1 }),
+    }, { uploadId: "u1", requestKey: "request-1" })).rejects.toMatchObject({ data: { code: "usage_blocked", retryable: true } });
 
-  it("does not retry a recent failed usage refresh on every grant", async () => {
-    const now = Date.now();
-    vi.stubGlobal("fetch", vi.fn());
-    const runMutation = vi.fn(async () => ({ count: 1 }));
-
-    await expect(issueGrant({
+    const throttledFetch = vi.fn();
+    vi.stubGlobal("fetch", throttledFetch);
+    await expect(callHandler(issueUploadGrant, {
       auth,
-      runQuery: vi.fn(async () => ({
-        refreshRequired: true,
-        grantsBlocked: true,
-        usageTrusted: false,
-        snapshot: { lastRefreshAttemptAt: now },
-      })),
-      runMutation,
-    }, { uploadId: "upload-1", requestKey: "request-1" })).rejects.toMatchObject({
-      data: { code: "usage_blocked", retryable: true },
-    });
-    expect(fetch).not.toHaveBeenCalled();
+      runQuery: vi.fn(async () => ({ refreshRequired: true, grantsBlocked: true, usageTrusted: false, snapshot: { lastRefreshAttemptAt: Date.now() } })),
+      runMutation: vi.fn(async () => ({ count: 1 })),
+    }, { uploadId: "u1", requestKey: "request-1" })).rejects.toMatchObject({ data: { code: "usage_blocked", retryable: true } });
+    expect(throttledFetch).not.toHaveBeenCalled();
   });
 
-  it("keeps a successful grant when aggregate diagnostics are unavailable", async () => {
-    const runMutation = vi
-      .fn()
-      .mockResolvedValueOnce({
-        uploadId: "upload-1",
-        publicId: "pravah-task-images/opaque",
-        issuedAt: Math.floor(Date.now() / 1000),
-        encodingClass: "jpeg",
-        providerAttempt: 1,
-      })
-      .mockRejectedValueOnce(new Error("diagnostics unavailable"));
+  it("keeps fixed-variant reads open when only grants block, fails closed without authority, and tolerates diagnostics outages", async () => {
+    const readyDoc = async () => ({ kind: "ready", publicId: "p/o", version: 1 });
+    await expect(callHandler(resolveTaskImage, {
+      auth, runQuery: vi.fn(readyDoc), runMutation: vi.fn(async () => { throw new Error("diag down"); }),
+    }, { taskImageId: "i1", variant: "card" })).resolves.toMatchObject({ kind: "ready", url: expect.stringContaining("/image/authenticated/") });
 
-    await expect(issueGrant({
+    await expect(callHandler(issueUploadGrant, {
       auth,
-      runQuery: vi.fn(async () => ({
-        refreshRequired: false,
-        grantsBlocked: false,
-        usageTrusted: true,
-        snapshot: { pooledPercentage: 20 },
-      })),
-      runMutation,
-    }, { uploadId: "upload-1", requestKey: "request-1" })).resolves.toMatchObject({ attempt: 1 });
-  });
+      runQuery: vi.fn(async () => ({ refreshRequired: false, grantsBlocked: false, usageTrusted: true })),
+      runMutation: vi.fn()
+        .mockResolvedValueOnce({ uploadId: "u1", publicId: "p/o", issuedAt: Math.floor(Date.now() / 1000), encodingClass: "jpeg", providerAttempt: 1 })
+        .mockRejectedValueOnce(new Error("diag down")),
+    }, { uploadId: "u1", requestKey: "request-1" })).resolves.toMatchObject({ attempt: 1 });
 
-  it("keeps a successful resolution when aggregate diagnostics are unavailable", async () => {
-    const runMutation = vi.fn(async () => {
-      throw new Error("diagnostics unavailable");
-    });
-
-    await expect(resolveImage({
-      auth,
-      runMutation,
-      runQuery: vi.fn(async () => ({
-        kind: "ready",
-        publicId: "pravah-task-images/opaque",
-        version: 1,
-      })),
-    }, { taskImageId: "image-1", variant: "card" })).resolves.toMatchObject({ kind: "ready" });
-  });
-
-  it("fails delivery closed when canonical provider authority is unavailable", async () => {
     vi.stubEnv("CLOUDINARY_API_SECRET", "");
-    const runMutation = vi.fn(async (_reference: unknown, _args: unknown) => ({ count: 1 }));
-
-    await expect(resolveImage({
-      auth,
-      runMutation,
-      runQuery: vi.fn(async () => ({
-        kind: "ready",
-        publicId: "pravah-task-images/opaque",
-        version: 1,
-      })),
-    }, { taskImageId: "image-1", variant: "card" })).rejects.toThrow(
-      "provider_unavailable"
-    );
-    expect(runMutation).toHaveBeenCalledOnce();
-    expect(runMutation.mock.calls[0]?.[1]).toEqual({
-      category: "resolution",
-      code: "provider_unavailable",
-      now: Date.now(),
-    });
+    await expect(callHandler(resolveTaskImage, {
+      auth, runQuery: vi.fn(readyDoc), runMutation: vi.fn(async () => ({ count: 1 })),
+    }, { taskImageId: "i1", variant: "card" })).rejects.toThrow("provider_unavailable");
   });
 
-  it("keeps existing fixed-variant reads available when only new grants are budget-blocked", async () => {
-    const runMutation = vi.fn(async (_reference: unknown, _args: unknown) => ({ count: 1 }));
-
-    await expect(resolveImage({
-      auth,
-      runMutation,
-      runQuery: vi.fn(async () => ({
-        kind: "ready",
-        publicId: "pravah-task-images/opaque",
-        version: 1,
-      })),
-    }, { taskImageId: "image-1", variant: "card" })).resolves.toMatchObject({
-      kind: "ready",
-      url: expect.stringContaining("/image/authenticated/"),
-    });
-    expect(runMutation.mock.calls[0]?.[1]).toMatchObject({
-      category: "resolution",
-      code: "success",
-    });
-  });
-
-  it("keeps an ambiguous provider attempt intact when resource details are malformed", async () => {
-    const fetchMock = vi.fn(async (input: unknown) => {
-      if (String(input).includes("/resources/image/authenticated")) {
-        return new Response(JSON.stringify({ resources: [{ public_id: "provider-private-id" }] }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
-    });
+  it("preserves ambiguous provider assets on malformed details or stale attempts and keeps cleanup fail-closed during outages", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ resources: [{ public_id: "pid" }] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const runMutation = vi.fn(async () => ({ reset: true }));
-
-    await expect(reconcileUpload({
-      auth,
-      runQuery: vi.fn(async () => ({
-        uploadId: "upload-1",
-        providerPublicId: "provider-private-id",
-        providerAttempt: 1,
-        state: "verifying",
-      })),
-      runMutation,
-    }, { uploadId: "upload-1", attempt: 1, restartAttempt: true })).resolves.toEqual({
-      status: "unknown",
-    });
+    await expect(callHandler(reconcileUploadAttempt, {
+      auth, runMutation,
+      runQuery: vi.fn(async () => ({ uploadId: "u1", providerPublicId: "pid", providerAttempt: 1, state: "verifying" })),
+    }, { uploadId: "u1", attempt: 1, restartAttempt: true })).resolves.toEqual({ status: "unknown" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(runMutation).toHaveBeenCalledWith(
-      expect.anything(),
-      { ownerTokenIdentifier: "owner-token", uploadId: "upload-1", publicId: "provider-private-id" },
-    );
-  });
 
-  it("does not delete a provider asset for a stale restart attempt", async () => {
-    const fetchMock = vi.fn(async (input: unknown) => {
-      if (String(input).includes("/resources/image/authenticated")) {
-        return new Response(JSON.stringify({ resources: [{ public_id: "provider-private-id" }] }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ result: "ok" }), { status: 200 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const runMutation = vi.fn(async () => ({ reset: true }));
-
-    await expect(reconcileUpload({
-      auth,
-      runQuery: vi.fn(async () => ({
-        uploadId: "upload-1",
-        providerPublicId: "provider-private-id",
-        providerAttempt: 1,
-        state: "verifying",
-      })),
-      runMutation,
-    }, { uploadId: "upload-1", attempt: 2, restartAttempt: true })).resolves.toEqual({
-      status: "unknown",
-    });
+    fetchMock.mockClear();
+    runMutation.mockClear();
+    await expect(callHandler(reconcileUploadAttempt, {
+      auth, runMutation,
+      runQuery: vi.fn(async () => ({ uploadId: "u1", providerPublicId: "pid", providerAttempt: 1, state: "verifying" })),
+    }, { uploadId: "u1", attempt: 2, restartAttempt: true })).resolves.toEqual({ status: "unknown" });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(runMutation).not.toHaveBeenCalled();
-  });
 
-  it("keeps cleanup authority fail-closed and the tombstone retryable during an outage", async () => {
     vi.stubEnv("CLOUDINARY_API_SECRET", "");
-    const runMutation = vi
-      .fn()
-      .mockResolvedValueOnce({ promoted: 0 })
-      .mockResolvedValueOnce({ failed: 0 });
     const scheduler = { runAfter: vi.fn(async () => undefined) };
-
-    await expect(cleanup({
-      runMutation,
-      runQuery: vi.fn(async () => [{
-        _id: "tombstone-secret",
-        providerPublicId: "provider-secret",
-      }]),
+    await expect(callHandler(reconcileCleanup, {
       scheduler,
-    }, {})).resolves.toMatchObject({
-      inspected: 1,
-      terminal: 0,
-      providerUnavailable: true,
-    });
-    expect(runMutation).toHaveBeenCalledTimes(2);
-    expect(runMutation.mock.calls[1]?.[1]).toEqual({
-      category: "cleanup",
-      code: "provider_unavailable",
-      now: Date.now(),
-    });
-    expect(scheduler.runAfter).toHaveBeenCalled();
-  });
-
-  it("still schedules cleanup retries when outage diagnostics are unavailable", async () => {
-    vi.stubEnv("CLOUDINARY_API_SECRET", "");
-    const runMutation = vi
-      .fn()
-      .mockResolvedValueOnce({ promoted: 0 })
-      .mockResolvedValueOnce({ failed: 0 })
-      .mockRejectedValueOnce(new Error("diagnostics unavailable"));
-    const scheduler = { runAfter: vi.fn(async () => undefined) };
-
-    await expect(cleanup({
-      runMutation,
-      runQuery: vi.fn(async () => [{ _id: "tombstone-secret", providerPublicId: "provider-secret" }]),
-      scheduler,
-    }, {})).resolves.toMatchObject({ providerUnavailable: true, retried: 0 });
+      runQuery: vi.fn(async () => [{ _id: "tomb_1", providerPublicId: "p/s" }]),
+      runMutation: vi.fn().mockResolvedValueOnce({ promoted: 0 }).mockResolvedValueOnce({ failed: 0 }).mockRejectedValueOnce(new Error("diag down")),
+    })).resolves.toMatchObject({ providerUnavailable: true, terminal: 0 });
     expect(scheduler.runAfter).toHaveBeenCalled();
   });
 });

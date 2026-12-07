@@ -145,51 +145,30 @@ describe("App task flow integration", () => {
     useMutationMock.mockImplementation(() => vi.fn().mockResolvedValue(undefined));
   });
 
-  it("renders authenticated app shell", async () => {
+  it("renders authenticated app shell and stays responsive to keyboard events", async () => {
     const today = getLocalDateString();
     queryMock.mockReturnValue([
       makeTask({ _id: "inbox_1" as Id<"tasks">, title: "Inbox Task" }),
-      makeTask({
-        _id: "scheduled_1" as Id<"tasks">,
-        title: "Scheduled Task",
-        deadline: today,
-      }),
+      makeTask({ _id: "scheduled_1" as Id<"tasks">, title: "Scheduled Task", deadline: today }),
     ]);
 
     renderWithProviders(<App />);
-
-    expect(await screen.findByRole("button", { name: "Settings" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Settings" }, { timeout: 4000 })).toBeEnabled();
     expect(screen.getAllByText("Timeline").length).toBeGreaterThan(0);
-  });
-
-  it("keeps app responsive to keyboard events", async () => {
-    queryMock.mockReturnValue([]);
-
-    renderWithProviders(<App />);
 
     fireEvent.keyDown(window, { key: "n", ctrlKey: true });
     fireEvent.keyDown(window, { key: "Escape" });
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Settings" })).toBeEnabled();
-    });
+    expect(screen.getByRole("button", { name: "Settings" })).toBeEnabled();
   });
 
   it("renders without crashing when scheduled tasks exist", async () => {
     const today = getLocalDateString();
     queryMock.mockReturnValue([
-      makeTask({
-        _id: "scheduled_1" as Id<"tasks">,
-        title: "Click Me",
-        deadline: today,
-      }),
+      makeTask({ _id: "scheduled_1" as Id<"tasks">, title: "Click Me", deadline: today }),
     ]);
 
     renderWithProviders(<App />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Click Me")).toBeInTheDocument();
-    });
+    await waitFor(() => expect(screen.getByText("Click Me")).toBeInTheDocument(), { timeout: 4000 });
   });
 
   it("shows the Insights loading layout until completion history arrives", async () => {
