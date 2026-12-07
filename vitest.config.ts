@@ -38,7 +38,7 @@ export default mergeConfig(
     test: {
       globals: true,
       environment: "node",
-      pool: "threads",
+      pool: "forks",
       include: [
         "src/**/*.test.{ts,tsx}",
         "src/**/*.spec.{ts,tsx}",

@@ -1,73 +1,48 @@
 import { describe, expect, it } from "vitest";
 import type { Id } from "../../convex/_generated/dataModel";
-import {
-  compareTaskOrder,
-  hasPriorityBoundaryViolation,
-  isTaskCancelled,
-  isTaskCompleted,
-  isTaskInInbox,
-  isTaskOnTimeline,
-  taskPlacement,
-  taskPriorityRank,
-} from "../lib/taskLifecycle";
+import { getTaskCancelledAt, getTaskCompletedAt, getTaskDeadline, getTaskState, isInboxTask, isTimelineTask } from "../../convex/taskLifecycle";
+import { compareTaskOrder, hasPriorityBoundaryViolation, taskPlacement, taskPriorityRank } from "../lib/taskLifecycle";
+import { canScheduleTaskOnDate, getReorderedTaskIdsForDay, isDateDropId } from "../lib/taskRules";
+import type { Task } from "../types";
 
-function task(overrides: {
-  _id?: string;
-  deadline?: string;
-  completedAt?: number;
-  cancelledAt?: number;
-  priority?: "p1" | "p2" | "p3";
-  position?: number;
-}) {
-  return {
-    _id: (overrides._id ?? "task") as Id<"tasks">,
-    position: overrides.position ?? 0,
-    ...overrides,
-  };
-}
+const makeTask = (overrides: Partial<Task> = {}): Task => ({
+  _id: "task" as Id<"tasks">,
+  title: "Task",
+  position: 0,
+  scheduledAt: 1,
+  createdBy: "user",
+  createdAt: 1,
+  updatedAt: 1,
+  ...overrides,
+});
 
-describe("taskLifecycle", () => {
-  it("classifies Task placement from lifecycle timestamps and deadline", () => {
-    expect(taskPlacement(task({ deadline: "2026-06-16" }))).toBe("timeline");
-    expect(taskPlacement(task({}))).toBe("inbox");
-    expect(taskPlacement(task({ deadline: "2026-06-16", completedAt: 1 }))).toBe("completed");
-    expect(taskPlacement(task({ deadline: "2026-06-16", completedAt: 1, cancelledAt: 2 }))).toBe("cancelled");
+describe("taskLifecycle & rules", () => {
+  it("classifies placement and legacy Convex fallbacks", () => {
+    expect(taskPlacement(makeTask({ deadline: "2026-06-16" }))).toBe("timeline");
+    expect(taskPlacement(makeTask())).toBe("inbox");
+    expect(taskPlacement(makeTask({ deadline: "2026-06-16", completedAt: 1 }))).toBe("completed");
+    expect(taskPlacement(makeTask({ deadline: "2026-06-16", completedAt: 1, cancelledAt: 2 }))).toBe("cancelled");
+
+    const legacy = { scheduledDate: "2026-06-16", updatedAt: 1 };
+    expect([getTaskDeadline(legacy), getTaskState(legacy), isTimelineTask(legacy), isInboxTask(legacy)]).toEqual(["2026-06-16", "scheduled", true, false]);
+    expect(getTaskCompletedAt({ status: "completed", updatedAt: 123 })).toBe(123);
+    expect(getTaskCancelledAt({ status: "cancelled", updatedAt: 456 })).toBe(456);
   });
 
-  it("exposes specific lifecycle predicates through the same interface", () => {
-    expect(isTaskOnTimeline(task({ deadline: "2026-06-16" }))).toBe(true);
-    expect(isTaskInInbox(task({}))).toBe(true);
-    expect(isTaskCompleted(task({ completedAt: 1 }))).toBe(true);
-    expect(isTaskCancelled(task({ completedAt: 1, cancelledAt: 2 }))).toBe(true);
-  });
+  it("validates scheduling dates, priority ranking, and reorder boundaries", () => {
+    expect([isDateDropId("2026-04-08"), isDateDropId("2026-4-8"), isDateDropId("task_123")]).toEqual([true, false, false]);
+    expect([canScheduleTaskOnDate(makeTask(), "2026-12-31"), canScheduleTaskOnDate(makeTask(), "invalid")]).toEqual([true, false]);
 
-  it("orders by priority first and position second", () => {
-    const unordered = [
-      task({ _id: "late", priority: "p3", position: 0 }),
-      task({ _id: "first", priority: "p1", position: 4 }),
-      task({ _id: "second", priority: "p1", position: 5 }),
-      task({ _id: "last", position: 0 }),
-    ];
+    const a = makeTask({ _id: "a" as Id<"tasks">, priority: "p1", position: 0 });
+    const b = makeTask({ _id: "b" as Id<"tasks">, priority: "p1", position: 1 });
+    const c = makeTask({ _id: "c" as Id<"tasks">, priority: "p2", position: 2 });
+    const none = makeTask({ _id: "d" as Id<"tasks">, position: 0 });
 
-    expect(unordered.sort(compareTaskOrder).map((entry) => entry._id)).toEqual([
-      "first",
-      "second",
-      "late",
-      "last",
-    ]);
-  });
-
-  it("keeps priority group movement explicit", () => {
-    expect(taskPriorityRank("p1")).toBe(0);
-    expect(taskPriorityRank("p2")).toBe(1);
-    expect(taskPriorityRank("p3")).toBe(2);
-    expect(taskPriorityRank(undefined)).toBe(3);
-
-    const p1 = task({ _id: "p1", priority: "p1" });
-    const p2 = task({ _id: "p2", priority: "p2" });
-    const none = task({ _id: "none" });
-
-    expect(hasPriorityBoundaryViolation([p1, p2, none], [p1, p2, none])).toBe(false);
-    expect(hasPriorityBoundaryViolation([p1, p2, none], [p2, p1, none])).toBe(true);
+    expect([taskPriorityRank("p1"), taskPriorityRank("p2"), taskPriorityRank("p3"), taskPriorityRank(undefined)]).toEqual([0, 1, 2, 3]);
+    expect([c, b, a, none].sort(compareTaskOrder).map((t) => t._id)).toEqual(["a", "b", "c", "d"]);
+    expect(getReorderedTaskIdsForDay([a, b, c], a._id, c._id)).toEqual([b._id, c._id, a._id]);
+    expect(getReorderedTaskIdsForDay([a], a._id, "missing")).toBeNull();
+    expect(hasPriorityBoundaryViolation([a, c, none], [a, c, none])).toBe(false);
+    expect(hasPriorityBoundaryViolation([a, c, none], [c, a, none])).toBe(true);
   });
 });

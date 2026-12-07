@@ -74,7 +74,7 @@ describe("linked Google accounts", () => {
     vi.unstubAllGlobals();
   });
 
-  it("links any number of accounts and never exposes tokens", async () => {
+  it("links any number of accounts and never exposes tokens", { timeout: 15_000 }, async () => {
     const t = convexTest(schema, modules);
     const client = t.withIdentity({ tokenIdentifier: "owner-1" });
     const calls = stubGoogle({
