@@ -33,7 +33,8 @@ export function signingDigests(certificate: string): string[] {
 
 export function mobileChange(files: readonly string[]): boolean {
   return files.some((path) => {
-    if (/^apps\/mobile\/(docs\/|src\/test\/)/.test(path)) return false;
+    if (/^apps\/mobile\/(docs\/|src\/test\/|vitest\.config\.[cm]?[jt]s$)/.test(path)) return false;
+    if (/^scripts\/mobile-release\/(classifier|check-pr)\.ts$/.test(path)) return false;
     // The app only imports convex/_generated/{api,dataModel}; other backend
     // files reach the device through those generated types or not at all.
     if (/^(apps\/mobile\/|convex\/_generated\/|patches\/|scripts\/mobile-|\.github\/actions\/mobile-)/.test(path)) return true;
