@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // One goal: name, priority/deadline meta, linked-task progress bar, and
@@ -15,9 +16,9 @@ Rectangle {
   property bool canWrite: true
   property string pendingTaskId: ""
   property bool writeBusy: false
-  property color fg: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color fg: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property bool expanded: false
 
   signal editRequested()
@@ -46,7 +47,7 @@ Rectangle {
   radius: Style.space(7)
   color: hovered ? Qt.rgba(fg.r, fg.g, fg.b, 0.10) : faint
 
-  Behavior on color { ColorAnimation { duration: 120 } }
+  Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
   HoverHandler { id: hover }
 
@@ -69,7 +70,7 @@ Rectangle {
           anchors.fill: parent
           spacing: Style.space(5)
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: card.expanded ? "󰅀" : "󰅂"
             color: card.muted
@@ -77,7 +78,7 @@ Rectangle {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             id: headerTitle
 
             width: parent.width - Style.space(20)
@@ -106,7 +107,7 @@ Rectangle {
         opacity: card.hovered ? 1 : 0
         enabled: card.canWrite
 
-        Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
+        Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
 
         Button {
           anchors.verticalCenter: parent.verticalCenter
@@ -153,7 +154,7 @@ Rectangle {
       spacing: Style.space(7)
       visible: card.goal && (card.goal.priority !== "" || card.goal.deadline !== "")
 
-      Text {
+      PlainText {
         anchors.verticalCenter: parent.verticalCenter
         visible: card.goal && card.goal.priority !== ""
         text: card.goal ? card.goal.priority.toUpperCase() : ""
@@ -163,7 +164,7 @@ Rectangle {
         font.bold: true
       }
 
-      Text {
+      PlainText {
         anchors.verticalCenter: parent.verticalCenter
         visible: card.goal && card.goal.deadline !== ""
         text: card.goal ? "due " + Qt.formatDate(new Date(card.goal.deadline + "T12:00:00"), "d MMM yyyy") : ""
@@ -191,11 +192,11 @@ Rectangle {
         width: parent.width * card.ratio
         radius: Style.space(2)
         color: card.accent
-        Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+        Behavior on width { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
       }
     }
 
-    Text {
+    PlainText {
       Layout.fillWidth: true
       visible: card.total > 0
       text: card.completed + "/" + card.total + " tasks done · " + card.active + " active"
@@ -204,7 +205,7 @@ Rectangle {
       font.pixelSize: Style.font.caption
     }
 
-    Text {
+    PlainText {
       Layout.fillWidth: true
       visible: card.total === 0
       text: "No linked tasks yet"

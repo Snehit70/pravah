@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Pravah for Omarchy — a full front-end for the Pravah CLI living in the
@@ -68,11 +69,13 @@ BarWidget {
   }
 
   // ------------------------------------------------------------ palette ---
-  readonly property color fg: root.bar ? root.bar.barForeground : Color.foreground
+  readonly property color fg: root.bar ? root.bar.barForeground : Commons.Color.foreground
   readonly property color muted: Qt.rgba(fg.r, fg.g, fg.b, 0.58)
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.09)
-  readonly property color accent: root.bar ? root.bar.urgent : Color.urgent
-  readonly property color urgent: Color.urgent
+  // The theme accent. The bar API has no accent of its own, and its `urgent`
+  // is the theme's alert colour, which made a healthy Pravah look broken.
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: Commons.Color.urgent
 
   // -------------------------------------------------------------- tabs ----
   readonly property var tabList: [
@@ -268,7 +271,7 @@ BarWidget {
           width: 11; height: 11; radius: 6
           anchors.right: parent.right; anchors.top: parent.top
           color: store.overdueTasks.length > 0 ? root.urgent : root.accent
-          Text { anchors.centerIn: parent; text: store.todayTasks.length > 9 ? "9+" : String(store.todayTasks.length); color: Color.background; font.pixelSize: 7; font.bold: true }
+          PlainText { anchors.centerIn: parent; text: store.todayTasks.length > 9 ? "9+" : String(store.todayTasks.length); color: Commons.Color.background; font.pixelSize: 7; font.bold: true }
         }
       }
     }
@@ -342,10 +345,10 @@ BarWidget {
               : (store.canWrite ? "Pravah is healthy" : "Pravah is reachable, credential is read-only")
             delay: 300
             padding: 0
-            background: BorderSurface { color: Color.tooltip.background; borderSpec: Border.flat(Color.tooltip.border, Style.normalBorderWidth); radius: 0 }
-            contentItem: Text {
+            background: BorderSurface { color: Commons.Color.tooltip.background; borderSpec: Border.flat(Commons.Color.tooltip.border, Style.normalBorderWidth); radius: 0 }
+            contentItem: PlainText {
               text: dotTooltip.text
-              color: Color.tooltip.text
+              color: Commons.Color.tooltip.text
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
               leftPadding: Style.space(8)
@@ -360,8 +363,8 @@ BarWidget {
           Layout.fillWidth: true
           spacing: 1
 
-          Text { text: "Pravah"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.title; font.bold: true }
-          Text {
+          PlainText { text: "Pravah"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.title; font.bold: true }
+          PlainText {
             width: parent.width
             text: root.subtitleText
             color: root.muted
@@ -527,7 +530,7 @@ BarWidget {
         spacing: Style.space(7)
         visible: root.activeTab === "goals"
 
-        Text {
+        PlainText {
           Layout.fillWidth: true
           text: store.goals.length === 0 ? "No goals yet — give your tasks a why." : "Progress counts every linked task."
           color: root.muted
@@ -612,9 +615,9 @@ BarWidget {
 
       anchors.fill: parent
       z: 40
-      background: Color.popups.background
+      background: Commons.Color.popups.background
       foreground: root.fg
-      scrim: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.75)
+      scrim: Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 0.75)
       selectedText: root.fg
       cancelText: "Keep"
       confirmText: "Remove"
@@ -658,7 +661,7 @@ BarWidget {
   Component {
     id: sectionLabel
 
-    Text {
+    PlainText {
       required property string modelData
 
       text: modelData
@@ -684,14 +687,14 @@ BarWidget {
         radius: Style.space(6)
         color: overdueHeaderMouse.containsMouse ? root.faint : "transparent"
 
-        Behavior on color { ColorAnimation { duration: 100 } }
+        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
         Row {
           anchors.fill: parent
           anchors.leftMargin: Style.space(5)
           spacing: Style.space(5)
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: root.overdueExpanded ? "󰅀" : "󰅂"
             color: root.urgent
@@ -699,7 +702,7 @@ BarWidget {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: "Overdue · " + root.fOverdue.length
             color: root.urgent
@@ -708,9 +711,9 @@ BarWidget {
             font.bold: true
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
-            text: root.overdueExpanded ? "" : "tap to expand"
+            text: root.overdueExpanded ? "" : "click to expand"
             color: root.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -729,7 +732,7 @@ BarWidget {
 
       Repeater { model: root.overdueExpanded ? root.fOverdue : []; delegate: taskDelegate }
 
-      Text {
+      PlainText {
         visible: root.overdueExpanded && root.fOverdue.length > 0 && (root.fToday.length > 0 || root.fCompletedToday.length > 0)
         text: "Today · " + root.fToday.length
         color: root.muted
@@ -747,14 +750,14 @@ BarWidget {
         radius: Style.space(6)
         color: completedHeaderMouse.containsMouse ? root.faint : "transparent"
 
-        Behavior on color { ColorAnimation { duration: 100 } }
+        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
         Row {
           anchors.fill: parent
           anchors.leftMargin: Style.space(5)
           spacing: Style.space(5)
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: root.completedExpanded ? "󰅀" : "󰅂"
             color: root.muted
@@ -762,7 +765,7 @@ BarWidget {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: "Completed · " + root.fCompletedToday.length
             color: root.muted
@@ -771,9 +774,9 @@ BarWidget {
             font.bold: true
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
-            text: root.completedExpanded ? "" : "tap to expand"
+            text: root.completedExpanded ? "" : "click to expand"
             color: root.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -801,9 +804,9 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "✓"; color: root.muted; font.pixelSize: 25 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Nothing scheduled for right now" : "Nothing left for today"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Expand Overdue above to work through delayed tasks." : "Capture something below, or pull from the Inbox tab."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "✓"; color: root.muted; font.pixelSize: 25 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Nothing scheduled for right now" : "Nothing left for today"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Expand Overdue above to work through delayed tasks." : "Capture something below, or pull from the Inbox tab."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
         }
       }
     }
@@ -827,9 +830,9 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◍"; color: root.muted; font.pixelSize: 22 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Inbox zero"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Capture freely below — triage later."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "◍"; color: root.muted; font.pixelSize: 22 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Inbox zero"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Capture freely below — triage later."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
         }
       }
     }
@@ -851,7 +854,7 @@ BarWidget {
           width: parent.width
           spacing: Style.space(4)
 
-          Text {
+          PlainText {
             text: modelData.label + " · " + modelData.tasks.length
             color: root.muted
             font.family: Style.font.family
@@ -872,9 +875,9 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "→"; color: root.muted; font.pixelSize: 22 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Nothing scheduled in the next 14 days"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Use a row's ⋯ menu → Change date to plan ahead."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "→"; color: root.muted; font.pixelSize: 22 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Nothing scheduled in the next 14 days"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Use a row's ⋯ menu → Change date to plan ahead."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
         }
       }
     }
@@ -925,8 +928,8 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◇"; color: root.muted; font.pixelSize: 22 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "No goals yet"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "◇"; color: root.muted; font.pixelSize: 22 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "No goals yet"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
         }
       }
     }

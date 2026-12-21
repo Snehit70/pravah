@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Compact month-grid date picker shown as an overlay. Emits
@@ -9,9 +10,9 @@ Item {
   id: root
 
   property string selectedDate: ""
-  property color fg: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color fg: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property string today: Qt.formatDate(new Date(), "yyyy-MM-dd")
 
   signal picked(string date)
@@ -52,7 +53,7 @@ Item {
 
   Rectangle {
     anchors.fill: parent
-    color: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.72)
+    color: Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 0.72)
 
     MouseArea { anchors.fill: parent; onClicked: root.canceled() }
   }
@@ -63,8 +64,8 @@ Item {
     anchors.centerIn: parent
     width: root.cardWidth
     height: gridContent.implicitHeight + Style.space(20)
-    color: Color.popups.background
-    borderSpec: Border.flat(Color.popups.border, Style.normalBorderWidth)
+    color: Commons.Color.popups.background
+    borderSpec: Border.flat(Commons.Color.popups.border, Style.normalBorderWidth)
     radius: Style.cornerRadius
 
     MouseArea { anchors.fill: parent; onClicked: {} }
@@ -85,7 +86,7 @@ Item {
           onClicked: root.shownMonthDate = new Date(root.shownMonthDate.getFullYear(), root.shownMonthDate.getMonth() - 1, 1)
         }
 
-        Text {
+        PlainText {
           anchors.verticalCenter: parent.verticalCenter
           width: parent.width - Style.space(64)
           horizontalAlignment: Text.AlignHCenter
@@ -109,7 +110,7 @@ Item {
         Repeater {
           model: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
 
-          delegate: Text {
+          delegate: PlainText {
             required property string modelData
 
             width: root.cellWidth
@@ -154,7 +155,7 @@ Item {
               border.width: dayCell.isToday && !dayCell.isSelected ? 1 : 0
               border.color: root.muted
 
-              Text {
+              PlainText {
                 anchors.centerIn: parent
                 text: dayCell.dayNumber
                 color: dayCell.isSelected ? root.fg : (dayCell.isToday ? root.accent : root.muted)

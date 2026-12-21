@@ -94,7 +94,7 @@ if [[ ! -d "$SHELL_KIT/Ui" || ! -d "$SHELL_KIT/Commons" ]]; then
 fi
 ln -s "$SHELL_KIT/Ui" "$WORKDIR/Ui"
 ln -s "$SHELL_KIT/Commons" "$WORKDIR/Commons"
-for component in PravahEditor PravahGoalEditor PravahDatePicker; do
+for component in PravahEditor PravahGoalEditor PravahDatePicker PlainText; do
   ln -s "$ROOT/omarchy-plugin/widget/$component.qml" "$WORKDIR/$component.qml"
 done
 cp "$TESTS/Layout.qml" "$WORKDIR/Layout.qml"

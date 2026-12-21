@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Overlay form to add a goal or edit one's deadline / priority /
@@ -15,8 +16,8 @@ Item {
   Keys.onEscapePressed: editor.canceled()
 
   property var editingGoal: null
-  property color fg: Color.foreground
-  property color accent: Color.accent
+  property color fg: Commons.Color.foreground
+  property color accent: Commons.Color.accent
 
   signal saveRequested(var fields)
   signal canceled()
@@ -68,7 +69,7 @@ Item {
 
   Rectangle {
     anchors.fill: parent
-    color: Color.popups.background
+    color: Commons.Color.popups.background
 
     MouseArea { anchors.fill: parent; onClicked: {} }
 
@@ -90,7 +91,7 @@ Item {
       RowLayout {
         width: parent.width
 
-        Text {
+        PlainText {
           Layout.fillWidth: true
           text: editor.editingGoal ? "Edit goal" : "New goal"
           color: editor.fg
@@ -107,7 +108,7 @@ Item {
         spacing: Style.space(3)
         visible: editor.editingGoal === null
 
-        Text {
+        PlainText {
           text: "Name"
           color: editor.muted
           font.family: Style.font.family
@@ -126,7 +127,7 @@ Item {
         }
       }
 
-      Text {
+      PlainText {
         width: parent.width
         visible: editor.editingGoal !== null
         text: editor.editingGoal ? editor.editingGoal.text : ""
@@ -190,7 +191,7 @@ Item {
         width: parent.width
         spacing: Style.space(3)
 
-        Text {
+        PlainText {
           text: "Notes"
           color: editor.muted
           font.family: Style.font.family
@@ -224,7 +225,7 @@ Item {
         }
       }
 
-      Text {
+      PlainText {
         visible: error !== ""
         text: error
         color: editor.accent
