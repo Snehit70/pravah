@@ -510,6 +510,30 @@ ShellRoot {
     ok("heartbeat keeps the task list", watchStore._rawTasks === canonTasks)
     ok("heartbeat keeps the goal list", watchStore.goals === canonGoals)
 
+    // A real change replaces the lists, and the next heartbeat keeps the new ones.
+    var canonSnapshot = function(at, boardTitle) {
+      return JSON.stringify({
+        version: 1, generatedAt: at, day: "2026-05-04",
+        counts: {},
+        tasks: [
+          { _id: "c_board", title: boardTitle, deadline: "2026-05-04", description: "d", tags: ["h"], estimatedMinutes: 20, goalId: "g9" },
+          { _id: "c_done", title: "Canon done", deadline: "2026-04-01", completedAt: noon, description: "did", tags: ["w"], estimatedMinutes: 5, goalId: "g9" }
+        ],
+        goals: [{ id: "g9", text: "Canon goal", description: "why", linkedTasks: 1, completedTasks: 1 }]
+      })
+    }
+    watchStore.applySnapshotText(canonSnapshot(Date.now() + 2, "Canon board renamed"))
+    ok("real change replaces the task list", watchStore._rawTasks !== canonTasks)
+    eq("real change shows the new title", watchStore.todayTasks[0].title, "Canon board renamed")
+    var renamedTasks = watchStore._rawTasks
+    watchStore.applySnapshotText(canonSnapshot(Date.now() + 3, "Canon board renamed"))
+    ok("heartbeat after a change keeps the new list", watchStore._rawTasks === renamedTasks)
+    // A CLI read that replaced the lists makes the same snapshot apply again.
+    watchStore._setTasks([])
+    eq("cli read emptied the list", watchStore._rawTasks.length, 0)
+    watchStore.applySnapshotText(canonSnapshot(Date.now() + 4, "Canon board renamed"))
+    eq("snapshot reapplies after a cli read", watchStore._rawTasks.length, 2)
+
     // A degraded snapshot surfaces the failing query instead of looking current.
     watchStore.applySnapshotText(JSON.stringify({
       version: 1, generatedAt: Date.now(), day: "2026-05-04",

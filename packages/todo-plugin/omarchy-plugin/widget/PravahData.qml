@@ -25,8 +25,9 @@ import Quickshell.Io
 //   the snapshot shows the change, or 20s after the write succeeds, and is
 //   dropped at once if the write fails.
 // - A read that returns the same tasks or goals as last time does not
-//   reassign them, so the watch heartbeat (every 60s) neither recomputes the
-//   lists nor recreates rows, and open menus and expanded cards stay put.
+//   reassign them. A watch snapshot whose text differs only in its
+//   `generatedAt` heartbeat (rewritten every 60s) is not even normalized, so
+//   an idle minute recomputes no list; a CLI read compares the parsed lists.
 // - Horizon rules mirror the CLI's own: active = inbox|timeline,
 //   overdue = timeline deadline < today, upcoming = today < deadline
 //   <= today + 14, sorted by date, then time, then priority, then title.
@@ -83,6 +84,9 @@ QtObject {
   property var _rawTasks: []
   property string _tasksSig: ""
   property string _goalsSig: ""
+  // Last applied watch snapshot text without its `generatedAt` heartbeat.
+  // Cleared when a CLI read replaces the lists, so the next snapshot applies.
+  property string _snapshotBody: ""
   property var _writeQueue: []
   property int _jobSeq: 0
   property bool _refreshAfterWrites: false
@@ -498,13 +502,14 @@ QtObject {
     finishRefreshBatch()
   }
 
-  // Assign only when the content changed. Reassigning an equal list would
-  // recompute every derived list and recreate every row, which closes open
-  // menus and collapses expanded cards. Returns whether anything changed.
+  // CLI reads assign only when the content changed. Reassigning an equal
+  // list would recompute every derived list and every binding that reads
+  // them. Returns whether anything changed.
   function _setTasks(norm) {
     var sig = JSON.stringify(norm)
     if (sig === _tasksSig) return false
     _tasksSig = sig
+    _snapshotBody = ""
     _rawTasks = norm
     return true
   }
@@ -513,6 +518,7 @@ QtObject {
     var sig = JSON.stringify(norm)
     if (sig === _goalsSig) return false
     _goalsSig = sig
+    _snapshotBody = ""
     goals = norm
     return true
   }
@@ -616,12 +622,50 @@ QtObject {
   }
 
   function applySnapshotText(raw) {
+    var text = String(raw)
     var snap = null
-    try { snap = JSON.parse(String(raw)) } catch (e) { snap = null }
+    try { snap = JSON.parse(text) } catch (e) { snap = null }
     if (!snap || typeof snap !== "object" || snap.version !== 1) {
       lastError = "pravah watch wrote an unreadable snapshot"
       return
     }
+    // The daemon rewrites the file every minute with only `generatedAt`
+    // changed. Compare the text without it: equal text means equal data, so
+    // the lists keep their references and nothing derived from them
+    // recomputes. A string compare is much cheaper than signing the parsed
+    // lists, which made every real change slower.
+    var body = text.replace(/"generatedAt"\s*:\s*[-+0-9.eE]+/, "")
+    if (body !== _snapshotBody) {
+      _applySnapshotLists(snap)
+      _snapshotBody = body
+    }
+    if (typeof snap.day === "string" && snap.day !== "") today = snap.day
+    lastError = ""
+    initialized = true
+    syncing = false
+    lastSyncAt = Qt.formatTime(new Date(), "HH:mm")
+    _lastSuccessMs = Date.now()
+    _failCount = 0
+    _lastSnapshotMs = typeof snap.generatedAt === "number" ? snap.generatedAt : Date.now()
+    // A snapshot that stopped advancing means the daemon died. Say so rather
+    // than showing data that looks current.
+    checkWatchFreshness()
+    // A degraded snapshot carries the last complete data plus the failing
+    // queries. Surface it even when the timestamp is fresh — the heartbeat
+    // stops advancing while any source is failing, so age alone would lag.
+    var snapErrors = []
+    if (Array.isArray(snap.errors))
+      for (var e = 0; e < snap.errors.length; e++)
+        if (typeof snap.errors[e] === "string" && snap.errors[e] !== "") snapErrors.push(snap.errors[e])
+    if (snapErrors.length > 0) {
+      snapshotStale = true
+      lastError = "pravah watch subscription failed: " + snapErrors.join(", ")
+    }
+  }
+
+  // Normalizes a snapshot's tasks and goals and assigns them. Only called
+  // when the snapshot text changed beyond its heartbeat.
+  function _applySnapshotLists(snap) {
     var tasks = Array.isArray(snap.tasks) ? snap.tasks : []
     var normTasks = []
     for (var i = 0; i < tasks.length; i++) {
@@ -657,34 +701,12 @@ QtObject {
         activeTasks: linked
       })
     }
-
-    // The daemon rewrites the file every minute even when nothing changed;
-    // only a real change reaches the lists.
-    var tasksChanged = _setTasks(normTasks)
-    var goalsChanged = _setGoals(normGoals)
-    if (tasksChanged || goalsChanged) _pruneOverlay()
-    if (typeof snap.day === "string" && snap.day !== "") today = snap.day
-    lastError = ""
-    initialized = true
-    syncing = false
-    lastSyncAt = Qt.formatTime(new Date(), "HH:mm")
-    _lastSuccessMs = Date.now()
-    _failCount = 0
-    _lastSnapshotMs = typeof snap.generatedAt === "number" ? snap.generatedAt : Date.now()
-    // A snapshot that stopped advancing means the daemon died. Say so rather
-    // than showing data that looks current.
-    checkWatchFreshness()
-    // A degraded snapshot carries the last complete data plus the failing
-    // queries. Surface it even when the timestamp is fresh — the heartbeat
-    // stops advancing while any source is failing, so age alone would lag.
-    var snapErrors = []
-    if (Array.isArray(snap.errors))
-      for (var e = 0; e < snap.errors.length; e++)
-        if (typeof snap.errors[e] === "string" && snap.errors[e] !== "") snapErrors.push(snap.errors[e])
-    if (snapErrors.length > 0) {
-      snapshotStale = true
-      lastError = "pravah watch subscription failed: " + snapErrors.join(", ")
-    }
+    // The CLI-read signatures no longer describe these lists.
+    _tasksSig = ""
+    _goalsSig = ""
+    _rawTasks = normTasks
+    goals = normGoals
+    _pruneOverlay()
   }
 
   function loadOperations() {
