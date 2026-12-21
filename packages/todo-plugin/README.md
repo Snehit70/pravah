@@ -141,18 +141,51 @@ Writes always go over HTTP in both transports.
 - Type in the quick-add field and press Enter to capture; tokens
   `!p1`, `@tag`, `~30m`, and `9:30` are parsed out of the title.
 - Checkbox completes / reopens; ✎ edits; ⋯ opens the row menu.
-- Escape closes the panel (or the topmost overlay first).
+
+## Keyboard
+
+The list holds the keyboard when the panel opens. One cursor moves over the
+rows, whether you use the keys or the pointer, and single keys act on the
+row under it. Press `?` in the panel, or its `?` button, for this list.
+
+| Key | Action |
+| --- | --- |
+| `j` `k`, `↓` `↑` | Move down / up |
+| `g` `G`, `Home` `End` | First / last row |
+| `1`–`4`, `h` `l`, `Tab` | Switch tab |
+| `Space` | Complete or reopen the task; open or close a section or goal |
+| `Enter`, `e` | Edit the task (or goal) |
+| `t` `m` `w` | Schedule today / tomorrow / next Monday |
+| `i` | Move to Inbox |
+| `d` | Pick a date |
+| `x`, `Delete` | Remove (asks first) |
+| `u` | Undo the last change |
+| `n` | Focus quick-add (new goal on the Goals tab) |
+| `/` | Search; `Enter` or `↓` returns to the list, `Esc` clears |
+| `o` `c` | Show or hide overdue / completed on Today |
+| `r` | Refresh |
+| `Esc` | Clear the search, then close the panel |
+
+After a task is completed, rescheduled, or removed, the cursor stays in place,
+so the next task moves up under it. Opening the panel with a click shows no
+cursor until the first move key or pointer move; opening it with the shortcut
+shows it at once.
 
 ## Keybindings and scripting
 
 The widget registers an IPC target, so the panel can be summoned without
-touching the bar icon. Bind it in Hyprland, e.g.:
+touching the bar icon. On Omarchy's Lua Hyprland config, add to
+`~/.config/hypr/bindings.lua`:
 
-```ini
-bindd = SUPER ALT T, exec, omarchy-shell raja.pravah-todo toggle
+```lua
+o.bind("SUPER + ALT + T", "Pravah: open tasks", { ipc = "raja.pravah-todo.toggle" })
+o.bind("SUPER + ALT + C", "Pravah: capture a task", { ipc = "raja.pravah-todo.capture" })
 ```
 
-Available methods: `open`, `close`, `toggle`, `refresh`.
+`capture` opens the panel on the Inbox with quick-add focused: type, press
+Enter, type the next one, and `Esc` closes the panel.
+
+Available methods: `open`, `close`, `toggle`, `capture`, `refresh`.
 
 ## Settings
 
@@ -204,8 +237,9 @@ Omarchy shell kit skip with exit 0.
 The suite covers envelope parsing, task/goal/operation normalization,
 today/overdue/upcoming/inbox horizons, quick-add tokens, argv builders,
 filters, health, the watch snapshot (including skipping heartbeat rewrites
-with unchanged content), and the write queue: which commands preview, queue
-order, cancelling toggles, optimistic changes, and rollback on failure.
+with unchanged content), the write queue (which commands preview, queue
+order, cancelling toggles, optimistic changes, and rollback on failure), and
+the panel's key map and cursor rules in `PravahKeys.js`.
 
 ## Notes
 
