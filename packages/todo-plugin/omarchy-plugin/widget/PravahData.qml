@@ -1000,17 +1000,62 @@ QtObject {
   }
 
   // Drop patches whose write succeeded and whose change the snapshot now
-  // shows, or that have waited 20s for it.
+  // shows, or that have waited 20s for it. Writes reach Pravah in queue
+  // order, so once the snapshot shows a later patch to a task, earlier
+  // patches no longer own the fields it set. Without that, a complete then
+  // a reopen would leave the complete behind when the snapshot shows only
+  // the reopen.
   function _pruneOverlay() {
     if (_overlay.length === 0) return
     var now = Date.now()
+    var shown = {}
     var next = []
-    for (var i = 0; i < _overlay.length; i++) {
+    var changed = false
+    for (var i = _overlay.length - 1; i >= 0; i--) {
       var entry = _overlay[i]
-      if (entry.settledAt > 0 && (now - entry.settledAt > 20000 || _overlayReflected(entry))) continue
-      next.push(entry)
+      if (entry.settledAt === 0) {
+        next.unshift(entry)
+        continue
+      }
+      if (entry.patch) {
+        var covered = shown[entry.taskId] || {}
+        var rest = null
+        var trimmed = false
+        for (var field in entry.patch) {
+          if (covered[field]) {
+            trimmed = true
+            continue
+          }
+          if (!rest) rest = {}
+          rest[field] = entry.patch[field]
+        }
+        if (!rest) {
+          changed = true
+          continue
+        }
+        if (trimmed) {
+          var copy = {}
+          for (var key in entry) copy[key] = entry[key]
+          copy.patch = rest
+          entry = copy
+          changed = true
+        }
+      }
+      if (now - entry.settledAt > 20000) {
+        changed = true
+        continue
+      }
+      if (_overlayReflected(entry)) {
+        if (entry.patch) {
+          if (!shown[entry.taskId]) shown[entry.taskId] = {}
+          for (var f in entry.patch) shown[entry.taskId][f] = true
+        }
+        changed = true
+        continue
+      }
+      next.unshift(entry)
     }
-    if (next.length !== _overlay.length) _overlay = next
+    if (changed) _overlay = next
   }
 
   function _rawTask(id) {

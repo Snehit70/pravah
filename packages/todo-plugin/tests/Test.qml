@@ -534,6 +534,32 @@ ShellRoot {
     watchStore.applySnapshotText(canonSnapshot(Date.now() + 4, "Canon board renamed"))
     eq("snapshot reapplies after a cli read", watchStore._rawTasks.length, 2)
 
+    // Writes reach Pravah in queue order, so a snapshot that shows a later
+    // patch to a task retires earlier patches to the same fields. Complete
+    // then reopen, both settled, with the task open again: nothing may stay.
+    var settledAt = Date.now() - 1000
+    var settledPatch = function(jobId, patch, at) {
+      return { jobId: jobId, taskId: "c_board", patch: patch, hide: false, insert: null, settledAt: at, realId: "", operationId: "op_" + jobId }
+    }
+    eq("board task starts open", taskIn(watchStore.allTasks, "c_board").status, "timeline")
+    watchStore._overlay = [
+      settledPatch(901, { status: "completed", completedAt: settledAt }, settledAt),
+      settledPatch(902, { status: "timeline", completedAt: 0 }, settledAt + 10)
+    ]
+    watchStore._pruneOverlay()
+    eq("shown reopen retires the earlier complete", watchStore._overlay.length, 0)
+    eq("reopened task shows open", taskIn(watchStore.allTasks, "c_board").status, "timeline")
+    // A later patch retires only the fields it set; the rest still wait.
+    watchStore._overlay = [
+      settledPatch(903, { deadline: "2026-05-09", status: "timeline" }, settledAt),
+      settledPatch(904, { status: "timeline" }, settledAt + 10)
+    ]
+    watchStore._pruneOverlay()
+    eq("unshown field keeps its patch", watchStore._overlay.length, 1)
+    argvEq("kept patch drops the shown field", watchStore._overlay[0].patch, { deadline: "2026-05-09" })
+    eq("kept patch still shows", taskIn(watchStore.allTasks, "c_board").deadline, "2026-05-09")
+    watchStore._overlay = []
+
     // A degraded snapshot surfaces the failing query instead of looking current.
     watchStore.applySnapshotText(JSON.stringify({
       version: 1, generatedAt: Date.now(), day: "2026-05-04",
