@@ -6,15 +6,19 @@ import qs.Ui
 
 // One task. Left: a completion checkbox (click to complete, click again to
 // reopen). Middle: title over a meta line (priority, time, date when it
-// differs from today, tags, estimate, goal). Right: a hover action pair
-// whose slot is ALWAYS reserved — hover only fades it in via opacity, so
+// differs from today, tags, estimate, goal). Right: an action pair whose
+// slot is ALWAYS reserved — the cursor only fades it in via opacity, so
 // scrolling the list never triggers reflow or jitter. The ⋯ menu is inline
 // so a clipped ScrollView cannot eat it.
+//
+// The panel keeps one cursor for keyboard and mouse alike, as Omarchy's own
+// panels do: the row paints from `hasCursor`, never from hover, and a real
+// pointer move over the row asks the panel to put the cursor here.
 //
 // `pending` means a write for this task is running or queued; the row still
 // takes clicks (the queue coalesces them). A `placeholder` task is one the
 // widget added and Pravah has not confirmed yet, so it has no id to act on.
-Rectangle {
+BorderSurface {
   id: row
 
   property var task: null
@@ -25,6 +29,7 @@ Rectangle {
   property color accent: Commons.Color.accent
   property color urgent: Commons.Color.urgent
   property bool menuOpen: false
+  property bool hasCursor: false
 
   signal toggled()
   signal editRequested()
@@ -33,6 +38,11 @@ Rectangle {
   signal linkRequested()
   signal unlinkRequested()
   signal removeRequested()
+  // The pointer moved over the row, in scene coordinates. The panel compares
+  // positions to tell a real move from rows sliding under a still pointer.
+  signal pointerMoved(real x, real y)
+  // The cursor landed here, so the panel can scroll the row into view.
+  signal cursorArrived()
 
   readonly property color muted: Qt.rgba(fg.r, fg.g, fg.b, 0.55)
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.08)
@@ -47,12 +57,19 @@ Rectangle {
   width: parent ? parent.width : 0
   implicitHeight: body.implicitHeight + Style.space(12)
   radius: Style.space(7)
-  color: hovered ? Qt.rgba(fg.r, fg.g, fg.b, 0.10) : faint
+  color: hasCursor ? Style.hoverFillFor(fg, accent) : faint
+  borderSpec: hasCursor ? Border.controlSpec("hover-cursor", fg, accent) : Border.none()
   opacity: placeholder ? 0.6 : 1
 
-  Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+  Behavior on color { ColorAnimation { duration: Style.duration(60) } }
 
-  HoverHandler { id: hover }
+  onHasCursorChanged: if (hasCursor) cursorArrived()
+  Component.onCompleted: if (hasCursor) cursorArrived()
+
+  HoverHandler {
+    id: hover
+    onPointChanged: if (hovered) row.pointerMoved(point.scenePosition.x, point.scenePosition.y)
+  }
 
   function pillColor(p) { return p === "p1" ? urgent : (p === "p2" ? accent : muted) }
 
@@ -206,7 +223,7 @@ Rectangle {
 
         Layout.alignment: Qt.AlignVCenter
         spacing: Style.space(2)
-        opacity: (row.hovered || row.menuOpen) ? 1 : 0
+        opacity: (row.hasCursor || row.menuOpen) ? 1 : 0
         enabled: row.canWrite && !row.placeholder
 
         Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }

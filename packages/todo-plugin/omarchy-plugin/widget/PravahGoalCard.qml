@@ -5,9 +5,13 @@ import qs.Commons as Commons
 import qs.Ui
 
 // One goal: name, priority/deadline meta, linked-task progress bar, and
-// hover actions (edit, remove). Header click expands to the linked tasks.
-// Hover only fades the reserved action slot — it never reflows.
-Rectangle {
+// cursor actions (add, edit, remove). Header click expands to the linked
+// tasks. The cursor only fades the reserved action slot — it never reflows.
+//
+// The panel holds `expanded` and the cursor, keyed by id: the Repeater
+// rebuilds every card when the data changes, which used to collapse an open
+// card on each refresh.
+BorderSurface {
   id: card
 
   property var goal: null
@@ -19,6 +23,10 @@ Rectangle {
   property color accent: Commons.Color.accent
   property color urgent: Commons.Color.urgent
   property bool expanded: false
+  // The panel cursor: "goal:<id>" puts it on this card's header,
+  // "task:<id>" on one of its linked tasks.
+  property string cursorKey: ""
+  readonly property bool hasCursor: goal !== null && cursorKey === "goal:" + goal.id
 
   signal editRequested()
   signal removeRequested()
@@ -30,10 +38,15 @@ Rectangle {
   signal taskLinkRequested(var task)
   signal taskUnlinkRequested(var task)
   signal taskRemoveRequested(var task)
+  signal expandToggled()
+  // Pointer moves in scene coordinates, for the panel's cursor.
+  signal pointerMoved(real x, real y)
+  signal taskPointerMoved(var task, real x, real y)
+  // The cursor landed on `item` (the header or a linked task); scroll to it.
+  signal revealRequested(Item item)
 
   readonly property color muted: Qt.rgba(fg.r, fg.g, fg.b, 0.55)
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.08)
-  readonly property bool hovered: hover.hovered
   readonly property int completed: goal ? goal.progress.completed : 0
   readonly property int active: goal ? goal.progress.active : 0
   readonly property int total: completed + active
@@ -44,11 +57,24 @@ Rectangle {
   width: parent ? parent.width : 0
   implicitHeight: content.implicitHeight + Style.space(14)
   radius: Style.space(7)
-  color: hovered ? Qt.rgba(fg.r, fg.g, fg.b, 0.10) : faint
+  color: hasCursor ? Style.hoverFillFor(fg, accent) : faint
+  borderSpec: hasCursor ? Border.controlSpec("hover-cursor", fg, accent) : Border.none()
 
-  Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+  Behavior on color { ColorAnimation { duration: Style.duration(60) } }
 
-  HoverHandler { id: hover }
+  onHasCursorChanged: if (hasCursor) revealRequested(card)
+  Component.onCompleted: if (hasCursor) revealRequested(card)
+
+  // Over a linked task the row reports the move itself, so the card stays
+  // quiet there and the two never fight over the cursor.
+  HoverHandler {
+    id: hover
+    onPointChanged: {
+      if (!hovered) return
+      if (taskList.visible && point.position.y >= content.y + taskList.y) return
+      card.pointerMoved(point.scenePosition.x, point.scenePosition.y)
+    }
+  }
 
   ColumnLayout {
     id: content
@@ -95,7 +121,7 @@ Rectangle {
           anchors.fill: parent
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
-          onClicked: card.expanded = !card.expanded
+          onClicked: card.expandToggled()
         }
       }
 
@@ -103,7 +129,7 @@ Rectangle {
       Row {
         Layout.alignment: Qt.AlignVCenter
         spacing: Style.space(2)
-        opacity: card.hovered ? 1 : 0
+        opacity: card.hasCursor ? 1 : 0
         enabled: card.canWrite
 
         Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
@@ -214,6 +240,8 @@ Rectangle {
     }
 
     Column {
+      id: taskList
+
       Layout.fillWidth: true
       visible: card.expanded && card.linkedCount > 0
       spacing: Style.space(4)
@@ -222,9 +250,12 @@ Rectangle {
         model: card.expanded ? card.tasks : []
 
         delegate: PravahTaskRow {
+          id: linkedRow
+
           required property var modelData
 
           task: modelData
+          hasCursor: modelData.id !== "" && card.cursorKey === "task:" + modelData.id
           today: card.today
           pending: card.pendingTaskIds[modelData.id] === true
           canWrite: card.canWrite
@@ -239,6 +270,8 @@ Rectangle {
           onLinkRequested: card.taskLinkRequested(modelData)
           onUnlinkRequested: card.taskUnlinkRequested(modelData)
           onRemoveRequested: card.taskRemoveRequested(modelData)
+          onPointerMoved: function(x, y) { card.taskPointerMoved(modelData, x, y) }
+          onCursorArrived: card.revealRequested(linkedRow)
         }
       }
     }
