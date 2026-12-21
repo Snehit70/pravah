@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Tab strip for the Pravah panel. The current tab uses the kit's selected
@@ -9,7 +10,7 @@ Row {
 
   property string activeTab: "today"
   property var tabs: []
-  property color fg: Color.foreground
+  property color fg: Commons.Color.foreground
 
   signal tabSelected(string id)
 

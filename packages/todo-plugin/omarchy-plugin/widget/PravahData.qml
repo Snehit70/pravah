@@ -2,18 +2,32 @@ import QtQuick
 import Quickshell.Io
 
 // Data layer for the Pravah widget. Owns every `pravah` CLI interaction:
-// a serialized read queue, the two-stage dry-run → apply write pipeline,
-// envelope parsing, and the normalized task/goal/operation state the UI
-// binds to.
+// a serialized read queue, a serialized write queue, envelope parsing,
+// optimistic task patches, and the normalized task/goal/operation state the
+// UI binds to.
 //
 // Contract notes:
 // - Every command is run with --json and the v2 envelope is required:
 //   successful exit, `ok: true`, payload under `data`, errors under
 //   `error.message`.
-// - Writes always preview with --dry-run first and only then apply the
-//   exact same argv with a shared --idempotency-key, so the dry-run/apply
-//   pair for one submission is safe. Each new user submission mints a fresh
+// - Writes queue and run one at a time, so a click made while another write
+//   is running is applied after it instead of being dropped. Queued writes
+//   that share a coalesce key (one task's status, date, or goal link)
+//   collapse: a newer one replaces an older one that has not started, and a
+//   toggle that undoes a queued toggle cancels both.
+// - Edits and removals preview with --dry-run first and only then apply the
+//   exact same argv with a shared --idempotency-key. Reversible writes
+//   (add, complete, reopen, schedule, link, undo) skip the preview and apply
+//   directly, still with an idempotency key, which saves a process spawn and
+//   a network round trip per click. Each new user submission mints a fresh
 //   key, so retrying after an ambiguous apply result is not deduplicated.
+// - Task writes patch `allTasks` at once (optimistic). A patch stays until
+//   the snapshot shows the change, or 20s after the write succeeds, and is
+//   dropped at once if the write fails.
+// - A read that returns the same tasks or goals as last time does not
+//   reassign them. A watch snapshot whose text differs only in its
+//   `generatedAt` heartbeat (rewritten every 60s) is not even normalized, so
+//   an idle minute recomputes no list; a CLI read compares the parsed lists.
 // - Horizon rules mirror the CLI's own: active = inbox|timeline,
 //   overdue = timeline deadline < today, upcoming = today < deadline
 //   <= today + 14, sorted by date, then time, then priority, then title.
@@ -51,16 +65,33 @@ QtObject {
   property string healthMessage: ""
 
   // ------------------------------------------------------------- writes ---
+  // True while a write runs or waits in the queue. Input is not gated on it:
+  // new writes queue behind the running one.
   property bool writeBusy: false
   property string writeLabel: ""
   property string lastWriteError: ""
+  // Writes running or queued, including the running one.
+  property int queuedWrites: 0
+  // Task ids with a write running or queued, as an id → true map.
+  property var pendingTaskIds: ({})
 
   signal writeSucceeded(var envelope)
   signal writeFailed(string message)
 
   // Raw tasks as returned by `tasks list --all`; `allTasks` is the same
-  // list with each task's goal stitched in from the goal summaries.
+  // list with each task's goal stitched in from the goal summaries and the
+  // optimistic patches applied.
   property var _rawTasks: []
+  property string _tasksSig: ""
+  property string _goalsSig: ""
+  // Last applied watch snapshot text without its `generatedAt` heartbeat.
+  // Cleared when a CLI read replaces the lists, so the next snapshot applies.
+  property string _snapshotBody: ""
+  property var _writeQueue: []
+  property int _jobSeq: 0
+  property bool _refreshAfterWrites: false
+  // Optimistic patches: { jobId, taskId, patch | hide | insert, settledAt, realId }.
+  property var _overlay: []
   property int _pendingReads: 0
   property bool _refreshQueued: false
   property bool _queuedForce: false
@@ -85,14 +116,39 @@ QtObject {
         if (linked[k] && linked[k].id) byTask[linked[k].id] = goals[g]
       }
     }
+    var patches = {}
+    var hidden = {}
+    var inserts = []
+    for (var o = 0; o < _overlay.length; o++) {
+      var entry = _overlay[o]
+      if (entry.insert) inserts.push(entry)
+      else if (entry.hide) hidden[entry.taskId] = true
+      else if (entry.patch) {
+        if (!patches[entry.taskId]) patches[entry.taskId] = []
+        patches[entry.taskId].push(entry.patch)
+      }
+    }
     var out = []
+    var rawIds = {}
     for (var i = 0; i < _rawTasks.length; i++) {
       var t = _rawTasks[i]
+      rawIds[t.id] = true
+      if (hidden[t.id]) continue
       var copy = {}
       for (var key in t) copy[key] = t[key]
       var goal = byTask[t.id]
       copy.goal = goal ? { id: goal.id, text: goal.text } : null
+      var list = patches[t.id]
+      for (var p = 0; list && p < list.length; p++)
+        for (var field in list[p]) copy[field] = list[p][field]
       out.push(copy)
+    }
+    // A placeholder gives way as soon as the real task is in the list.
+    for (var n = 0; n < inserts.length; n++) {
+      if (inserts[n].realId !== "" && rawIds[inserts[n].realId]) continue
+      var placeholder = {}
+      for (var pk in inserts[n].insert) placeholder[pk] = inserts[n].insert[pk]
+      out.push(placeholder)
     }
     return out
   }
@@ -440,10 +496,31 @@ QtObject {
           var t = normalizeTask(list[i])
           if (t) norm.push(t)
         }
-        _rawTasks = norm
+        if (_setTasks(norm)) _pruneOverlay()
       }
     }
     finishRefreshBatch()
+  }
+
+  // CLI reads assign only when the content changed. Reassigning an equal
+  // list would recompute every derived list and every binding that reads
+  // them. Returns whether anything changed.
+  function _setTasks(norm) {
+    var sig = JSON.stringify(norm)
+    if (sig === _tasksSig) return false
+    _tasksSig = sig
+    _snapshotBody = ""
+    _rawTasks = norm
+    return true
+  }
+
+  function _setGoals(norm) {
+    var sig = JSON.stringify(norm)
+    if (sig === _goalsSig) return false
+    _goalsSig = sig
+    _snapshotBody = ""
+    goals = norm
+    return true
   }
 
   function handleGoals(exitCode, out, err) {
@@ -457,7 +534,7 @@ QtObject {
           var g = normalizeGoal(list[i])
           if (g) norm.push(g)
         }
-        goals = norm
+        if (_setGoals(norm)) _pruneOverlay()
       }
     }
     finishRefreshBatch()
@@ -545,12 +622,50 @@ QtObject {
   }
 
   function applySnapshotText(raw) {
+    var text = String(raw)
     var snap = null
-    try { snap = JSON.parse(String(raw)) } catch (e) { snap = null }
+    try { snap = JSON.parse(text) } catch (e) { snap = null }
     if (!snap || typeof snap !== "object" || snap.version !== 1) {
       lastError = "pravah watch wrote an unreadable snapshot"
       return
     }
+    // The daemon rewrites the file every minute with only `generatedAt`
+    // changed. Compare the text without it: equal text means equal data, so
+    // the lists keep their references and nothing derived from them
+    // recomputes. A string compare is much cheaper than signing the parsed
+    // lists, which made every real change slower.
+    var body = text.replace(/"generatedAt"\s*:\s*[-+0-9.eE]+/, "")
+    if (body !== _snapshotBody) {
+      _applySnapshotLists(snap)
+      _snapshotBody = body
+    }
+    if (typeof snap.day === "string" && snap.day !== "") today = snap.day
+    lastError = ""
+    initialized = true
+    syncing = false
+    lastSyncAt = Qt.formatTime(new Date(), "HH:mm")
+    _lastSuccessMs = Date.now()
+    _failCount = 0
+    _lastSnapshotMs = typeof snap.generatedAt === "number" ? snap.generatedAt : Date.now()
+    // A snapshot that stopped advancing means the daemon died. Say so rather
+    // than showing data that looks current.
+    checkWatchFreshness()
+    // A degraded snapshot carries the last complete data plus the failing
+    // queries. Surface it even when the timestamp is fresh — the heartbeat
+    // stops advancing while any source is failing, so age alone would lag.
+    var snapErrors = []
+    if (Array.isArray(snap.errors))
+      for (var e = 0; e < snap.errors.length; e++)
+        if (typeof snap.errors[e] === "string" && snap.errors[e] !== "") snapErrors.push(snap.errors[e])
+    if (snapErrors.length > 0) {
+      snapshotStale = true
+      lastError = "pravah watch subscription failed: " + snapErrors.join(", ")
+    }
+  }
+
+  // Normalizes a snapshot's tasks and goals and assigns them. Only called
+  // when the snapshot text changed beyond its heartbeat.
+  function _applySnapshotLists(snap) {
     var tasks = Array.isArray(snap.tasks) ? snap.tasks : []
     var normTasks = []
     for (var i = 0; i < tasks.length; i++) {
@@ -586,31 +701,12 @@ QtObject {
         activeTasks: linked
       })
     }
-
+    // The CLI-read signatures no longer describe these lists.
+    _tasksSig = ""
+    _goalsSig = ""
     _rawTasks = normTasks
     goals = normGoals
-    if (typeof snap.day === "string" && snap.day !== "") today = snap.day
-    lastError = ""
-    initialized = true
-    syncing = false
-    lastSyncAt = Qt.formatTime(new Date(), "HH:mm")
-    _lastSuccessMs = Date.now()
-    _failCount = 0
-    _lastSnapshotMs = typeof snap.generatedAt === "number" ? snap.generatedAt : Date.now()
-    // A snapshot that stopped advancing means the daemon died. Say so rather
-    // than showing data that looks current.
-    checkWatchFreshness()
-    // A degraded snapshot carries the last complete data plus the failing
-    // queries. Surface it even when the timestamp is fresh — the heartbeat
-    // stops advancing while any source is failing, so age alone would lag.
-    var snapErrors = []
-    if (Array.isArray(snap.errors))
-      for (var e = 0; e < snap.errors.length; e++)
-        if (typeof snap.errors[e] === "string" && snap.errors[e] !== "") snapErrors.push(snap.errors[e])
-    if (snapErrors.length > 0) {
-      snapshotStale = true
-      lastError = "pravah watch subscription failed: " + snapErrors.join(", ")
-    }
+    _pruneOverlay()
   }
 
   function loadOperations() {
@@ -723,52 +819,399 @@ QtObject {
     return { argv: argv, input: hasPrivateInput ? privateInput : null }
   }
 
+  // Only edits and removals are previewed: they can change several fields or
+  // delete data. Everything else is a one-click reversible change.
+  function needsDryRun(baseArgv) {
+    var command = baseArgv && baseArgv.length > 2 ? baseArgv[1] + " " + baseArgv[2] : ""
+    return command === "tasks edit" || command === "tasks remove"
+      || command === "goals edit" || command === "goals remove"
+  }
+
   // baseArgv must include --json but no --dry-run/--idempotency-key.
-  // Returns false when a write is already in flight or the credential
-  // lacks tasks:write.
-  function submitWrite(baseArgv, label) {
-    if (writeBusy || !canWrite) return false
-    writeBusy = true
-    writeLabel = label
+  // opts (all optional):
+  //   taskId    marks that task pending while the write runs or waits
+  //   coalesce  key shared by writes that supersede each other
+  //   toggle    a queued write with the same key is this one's inverse, so
+  //             both are dropped
+  //   overlay   optimistic patch: { taskId, patch } | { taskId, hide: true }
+  //             | { insert: task }
+  // Returns false only when the credential lacks tasks:write.
+  function submitWrite(baseArgv, label, opts) {
+    if (!canWrite) return false
+    var o = opts || {}
     lastWriteError = ""
+    if (o.coalesce) {
+      for (var i = _writeQueue.length - 1; i >= 0; i--) {
+        if (_writeQueue[i].coalesce !== o.coalesce) continue
+        var superseded = _writeQueue.splice(i, 1)[0]
+        _dropOverlay(superseded.id)
+        if (o.toggle) { _syncWriteState(); return true }
+        break
+      }
+    }
     var key = "omarchy-widget-" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
     var privateWrite = extractPrivateInput(baseArgv)
-    _write = {
+    _jobSeq += 1
+    var job = {
+      id: _jobSeq,
+      label: label,
       argv: withWriteFlags(privateWrite.argv, ["--idempotency-key", key]),
+      dryArgv: needsDryRun(baseArgv) ? withWriteFlags(privateWrite.argv, ["--dry-run", "--idempotency-key", key]) : null,
       privateInput: privateWrite.input,
-      applied: false
+      taskId: o.taskId || "",
+      coalesce: o.coalesce || "",
+      applying: false
     }
-    writeProc.command = withWriteFlags(privateWrite.argv, ["--dry-run", "--idempotency-key", key])
-    writeProc.running = true
+    _writeQueue.push(job)
+    if (o.overlay) _addOverlay(job.id, o.overlay)
+    _syncWriteState()
+    runNextWrite()
     return true
   }
 
+  function runNextWrite() {
+    if (_write || _writeQueue.length === 0) return
+    _write = _writeQueue.shift()
+    writeLabel = _write.label
+    _write.applying = _write.dryArgv === null
+    writeProc.command = _write.applying ? _write.argv : _write.dryArgv
+    writeProc.running = true
+  }
+
   function finishWrite(exitCode, out, err) {
-    if (!_write) return
+    var job = _write
+    if (!job) return
     if (exitCode !== 0) { failWrite(commandError(out, err, "Pravah could not complete the change")); return }
     var env = parseEnvelope(out)
     if (!env) { failWrite("Pravah returned an unreadable response"); return }
     if (!env.ok) { failWrite(env.error && env.error.message ? env.error.message : "Pravah could not complete the change"); return }
-    if (!_write.applied) {
-      _write.applied = true
-      writeProc.command = _write.argv
+    if (!job.applying) {
+      job.applying = true
+      writeProc.command = job.argv
       writeProc.running = true
       return
     }
     _write = null
-    writeBusy = false
-    writeLabel = ""
     lastWriteError = ""
+    _refreshAfterWrites = true
+    _settleOverlay(job.id, env)
+    _syncWriteState()
     writeSucceeded(env)
-    refresh(true)
+    _continueWrites()
   }
 
   function failWrite(message) {
+    var job = _write
     _write = null
-    writeBusy = false
-    writeLabel = ""
+    if (job) {
+      _dropOverlay(job.id)
+      // Writes queued behind this one for the same target assumed it would
+      // land; applying them now would act on state that never existed.
+      if (job.coalesce) {
+        for (var i = _writeQueue.length - 1; i >= 0; i--) {
+          if (_writeQueue[i].coalesce !== job.coalesce) continue
+          _dropOverlay(_writeQueue[i].id)
+          _writeQueue.splice(i, 1)
+        }
+      }
+    }
     lastWriteError = String(message || "Pravah command failed").slice(0, 240)
+    _syncWriteState()
     writeFailed(lastWriteError)
+    _continueWrites()
+  }
+
+  // Next queued write, or one refresh once the queue drains. The CLI
+  // transport rereads over HTTP, so refreshing per write would multiply
+  // reads during a burst; the watch transport rereads only the local file.
+  function _continueWrites() {
+    runNextWrite()
+    if (_write || _writeQueue.length > 0) return
+    if (!_refreshAfterWrites) return
+    _refreshAfterWrites = false
+    refresh(true)
+  }
+
+  function _syncWriteState() {
+    var ids = {}
+    if (_write && _write.taskId) ids[_write.taskId] = true
+    for (var i = 0; i < _writeQueue.length; i++)
+      if (_writeQueue[i].taskId) ids[_writeQueue[i].taskId] = true
+    pendingTaskIds = ids
+    queuedWrites = _writeQueue.length + (_write ? 1 : 0)
+    writeBusy = queuedWrites > 0
+    if (!_write) writeLabel = ""
+  }
+
+  // ------------------------------------------------------ optimistic UI ---
+  property Timer overlayTimer: Timer {
+    interval: 2000
+    repeat: true
+    running: root._overlay.length > 0
+    onTriggered: root._pruneOverlay()
+  }
+
+  function _addOverlay(jobId, spec) {
+    var entry = { jobId: jobId, taskId: spec.taskId || "", patch: spec.patch || null, hide: spec.hide === true, insert: null, settledAt: 0, realId: "", operationId: "" }
+    if (spec.insert) {
+      entry.insert = spec.insert
+      entry.insert.id = "pending-" + jobId
+      entry.taskId = entry.insert.id
+    }
+    var next = _overlay.slice(0)
+    next.push(entry)
+    _overlay = next
+  }
+
+  function _dropOverlay(jobId) {
+    var next = []
+    for (var i = 0; i < _overlay.length; i++)
+      if (_overlay[i].jobId !== jobId) next.push(_overlay[i])
+    if (next.length !== _overlay.length) _overlay = next
+  }
+
+  function _settleOverlay(jobId, env) {
+    var next = []
+    var changed = false
+    for (var i = 0; i < _overlay.length; i++) {
+      var entry = _overlay[i]
+      if (entry.jobId === jobId && entry.settledAt === 0) {
+        var copy = {}
+        for (var key in entry) copy[key] = entry[key]
+        copy.settledAt = Date.now()
+        copy.operationId = env && env.data && env.data.operation && env.data.operation.operationId ? String(env.data.operation.operationId) : ""
+        if (copy.insert) copy.realId = createdTaskId(env)
+        next.push(copy)
+        changed = true
+      } else next.push(entry)
+    }
+    if (!changed) return
+    _overlay = next
+    _pruneOverlay()
+  }
+
+  // The id of the task a `tasks add` receipt created, or "" when the receipt
+  // does not carry one (the placeholder then times out instead).
+  function createdTaskId(env) {
+    var data = env && env.data ? env.data : {}
+    if (data.operation && typeof data.operation.targetId === "string" && data.operation.targetId !== "") return data.operation.targetId
+    if (data.target && typeof data.target.id === "string" && data.target.id !== "" && data.target.id !== "pending") return data.target.id
+    return ""
+  }
+
+  // Drop patches whose write succeeded and whose change the snapshot now
+  // shows, or that have waited 20s for it. Writes reach Pravah in queue
+  // order, so once the snapshot shows a later patch to a task, earlier
+  // patches no longer own the fields it set. Without that, a complete then
+  // a reopen would leave the complete behind when the snapshot shows only
+  // the reopen.
+  function _pruneOverlay() {
+    if (_overlay.length === 0) return
+    var now = Date.now()
+    var shown = {}
+    var next = []
+    var changed = false
+    for (var i = _overlay.length - 1; i >= 0; i--) {
+      var entry = _overlay[i]
+      if (entry.settledAt === 0) {
+        next.unshift(entry)
+        continue
+      }
+      if (entry.patch) {
+        var covered = shown[entry.taskId] || {}
+        var rest = null
+        var trimmed = false
+        for (var field in entry.patch) {
+          if (covered[field]) {
+            trimmed = true
+            continue
+          }
+          if (!rest) rest = {}
+          rest[field] = entry.patch[field]
+        }
+        if (!rest) {
+          changed = true
+          continue
+        }
+        if (trimmed) {
+          var copy = {}
+          for (var key in entry) copy[key] = entry[key]
+          copy.patch = rest
+          entry = copy
+          changed = true
+        }
+      }
+      if (now - entry.settledAt > 20000) {
+        changed = true
+        continue
+      }
+      if (_overlayReflected(entry)) {
+        if (entry.patch) {
+          if (!shown[entry.taskId]) shown[entry.taskId] = {}
+          for (var f in entry.patch) shown[entry.taskId][f] = true
+        }
+        changed = true
+        continue
+      }
+      next.unshift(entry)
+    }
+    if (changed) _overlay = next
+  }
+
+  function _rawTask(id) {
+    if (id === "") return null
+    for (var i = 0; i < _rawTasks.length; i++)
+      if (_rawTasks[i].id === id) return _rawTasks[i]
+    return null
+  }
+
+  function _rawGoalId(task) {
+    if (task.goalId) return task.goalId
+    for (var g = 0; g < goals.length; g++) {
+      var linked = goals[g].activeTasks || []
+      for (var k = 0; k < linked.length; k++)
+        if (linked[k] && linked[k].id === task.id) return goals[g].id
+    }
+    return ""
+  }
+
+  function _overlayReflected(entry) {
+    if (entry.insert) return entry.realId !== "" && _rawTask(entry.realId) !== null
+    var raw = _rawTask(entry.taskId)
+    if (entry.hide) return raw === null
+    // The task is gone, so there is nothing left to patch.
+    if (!raw) return true
+    for (var field in entry.patch) {
+      var want = entry.patch[field]
+      // The server stamps its own completion time.
+      if (field === "completedAt") continue
+      if (field === "goal") {
+        if ((want ? want.id : "") !== _rawGoalId(raw)) return false
+      } else if (field === "tags") {
+        if ((want || []).join(",") !== (raw.tags || []).join(",")) return false
+      } else if (raw[field] !== want) return false
+    }
+    return true
+  }
+
+  function goalRef(goalId) {
+    if (!goalId) return null
+    for (var g = 0; g < goals.length; g++)
+      if (goals[g].id === goalId) return { id: goals[g].id, text: goals[g].text }
+    return null
+  }
+
+  function isActive(task) { return task.status === "inbox" || task.status === "timeline" }
+
+  // ------------------------------------------------------- task actions ---
+  // Each builds the argv, queues the write, and patches the list at once.
+  function completeTask(task) {
+    return submitWrite(taskCompleteArgv(task), "Completing task…", {
+      taskId: task.id, coalesce: "status:" + task.id, toggle: true,
+      overlay: { taskId: task.id, patch: { status: "completed", completedAt: Date.now() } }
+    })
+  }
+
+  function reopenTask(task) {
+    return submitWrite(taskReopenArgv(task), "Reopening task…", {
+      taskId: task.id, coalesce: "status:" + task.id, toggle: true,
+      overlay: { taskId: task.id, patch: { status: task.deadline ? "timeline" : "inbox", completedAt: 0 } }
+    })
+  }
+
+  function toggleTask(task) {
+    if (!task || task.placeholder) return false
+    return task.status === "completed" ? reopenTask(task) : completeTask(task)
+  }
+
+  function scheduleTask(task, date) {
+    var patch = { deadline: date }
+    if (isActive(task)) patch.status = "timeline"
+    return submitWrite(taskScheduleArgv(task, date), "Rescheduling task…", {
+      taskId: task.id, coalesce: "date:" + task.id,
+      overlay: { taskId: task.id, patch: patch }
+    })
+  }
+
+  function unscheduleTask(task) {
+    var patch = { deadline: "" }
+    if (isActive(task)) patch.status = "inbox"
+    return submitWrite(taskUnscheduleArgv(task), "Moving task to Inbox…", {
+      taskId: task.id, coalesce: "date:" + task.id,
+      overlay: { taskId: task.id, patch: patch }
+    })
+  }
+
+  function unlinkTask(task) {
+    return submitWrite(taskUnlinkArgv(task), "Unlinking task…", {
+      taskId: task.id, coalesce: "goal:" + task.id,
+      overlay: { taskId: task.id, patch: { goal: null } }
+    })
+  }
+
+  function removeTask(task) {
+    return submitWrite(taskRemoveArgv(task), "Removing task…", {
+      taskId: task.id,
+      overlay: { taskId: task.id, hide: true }
+    })
+  }
+
+  function addTask(f, defaultDeadline) {
+    var deadline = f.deadline || defaultDeadline || ""
+    var placeholder = {
+      id: "",
+      title: f.title,
+      description: f.description || "",
+      status: deadline !== "" ? "timeline" : "inbox",
+      deadline: deadline,
+      time: f.time || "",
+      priority: f.priority || "",
+      tags: f.tags ? f.tags.slice(0) : [],
+      estimatedMinutes: f.estimatedMinutes > 0 ? Math.round(f.estimatedMinutes) : 0,
+      completedAt: 0,
+      goalId: f.goalId || "",
+      goal: goalRef(f.goalId),
+      placeholder: true
+    }
+    return submitWrite(taskAddArgv(f, defaultDeadline), "Adding task…", { overlay: { insert: placeholder } })
+  }
+
+  // Returns false without writing when the form changed nothing.
+  function editTask(task, f) {
+    var argv = taskEditArgv(task, f)
+    if (argv.length <= 5) return false
+    var patch = {}
+    var deadlineNow = f.deadline || ""
+    var timeNow = deadlineNow === "" ? "" : (f.time || "")
+    if (f.title !== task.title) patch.title = f.title
+    if (f.description !== (task.description || "")) patch.description = f.description
+    if (deadlineNow !== (task.deadline || "")) {
+      patch.deadline = deadlineNow
+      if (isActive(task)) patch.status = deadlineNow === "" ? "inbox" : "timeline"
+    }
+    if (timeNow !== (task.time || "")) patch.time = timeNow
+    if (f.priority !== (task.priority || "")) patch.priority = f.priority
+    var tagsNow = f.tags ? f.tags : []
+    if (tagsNow.join(",") !== (task.tags || []).join(",")) patch.tags = tagsNow.slice(0)
+    var estNow = f.estimatedMinutes > 0 ? Math.round(f.estimatedMinutes) : 0
+    if (estNow !== (task.estimatedMinutes || 0)) patch.estimatedMinutes = estNow
+    var goalNow = f.goalId || ""
+    if (goalNow !== ((task.goal && task.goal.id) || "")) patch.goal = goalRef(goalNow)
+    return submitWrite(argv, "Saving task…", {
+      taskId: task.id,
+      overlay: { taskId: task.id, patch: patch }
+    })
+  }
+
+  // A patch still waiting for the snapshot would hide the undo, so it goes
+  // first and the list falls back to what Pravah reports.
+  function undoOperation(operationId) {
+    if (!operationId || !canWrite) return false
+    var next = []
+    for (var i = 0; i < _overlay.length; i++)
+      if (_overlay[i].operationId !== operationId) next.push(_overlay[i])
+    if (next.length !== _overlay.length) _overlay = next
+    return submitWrite(undoArgv({ operationId: operationId }), "Undoing…")
   }
 
   // --------------------------------------------------------- argv builders ---

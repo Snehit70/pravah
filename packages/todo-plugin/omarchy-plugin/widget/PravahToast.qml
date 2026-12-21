@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Inline write result. Occupies space only while a success or error is
@@ -7,10 +8,10 @@ import qs.Ui
 Item {
   id: root
 
-  property color fg: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
-  property color success: "#7cb87c"
+  property color fg: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
+  property color success: accent
 
   property string message: ""
   property bool undoable: false
@@ -70,7 +71,7 @@ Item {
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(7)
 
-      Text {
+      PlainText {
         anchors.verticalCenter: parent.verticalCenter
         text: root.isError ? "󰅙" : "󰄬"
         color: root.tone
@@ -78,7 +79,7 @@ Item {
         font.pixelSize: Style.font.body
       }
 
-      Text {
+      PlainText {
         width: Math.max(0, messageRow.width - Style.space(22))
         anchors.verticalCenter: parent.verticalCenter
         text: root.message

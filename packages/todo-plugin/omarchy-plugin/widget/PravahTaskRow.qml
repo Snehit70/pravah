@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // One task. Left: a completion checkbox (click to complete, click again to
@@ -9,6 +10,10 @@ import qs.Ui
 // whose slot is ALWAYS reserved — hover only fades it in via opacity, so
 // scrolling the list never triggers reflow or jitter. The ⋯ menu is inline
 // so a clipped ScrollView cannot eat it.
+//
+// `pending` means a write for this task is running or queued; the row still
+// takes clicks (the queue coalesces them). A `placeholder` task is one the
+// widget added and Pravah has not confirmed yet, so it has no id to act on.
 Rectangle {
   id: row
 
@@ -16,9 +21,9 @@ Rectangle {
   property string today: ""
   property bool pending: false
   property bool canWrite: true
-  property color fg: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color fg: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property bool menuOpen: false
 
   signal toggled()
@@ -33,6 +38,7 @@ Rectangle {
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.08)
   readonly property bool hovered: hover.hovered
   readonly property bool done: task ? task.status === "completed" : false
+  readonly property bool placeholder: task ? task.placeholder === true : false
   readonly property bool overdue: task && !done && task.deadline !== "" && task.deadline < today
   readonly property bool showDate: task && task.deadline !== "" && task.deadline !== today
   readonly property bool hasMeta: (task && task.priority !== "") || (task && task.time !== "") || showDate
@@ -42,8 +48,9 @@ Rectangle {
   implicitHeight: body.implicitHeight + Style.space(12)
   radius: Style.space(7)
   color: hovered ? Qt.rgba(fg.r, fg.g, fg.b, 0.10) : faint
+  opacity: placeholder ? 0.6 : 1
 
-  Behavior on color { ColorAnimation { duration: 120 } }
+  Behavior on color { ColorAnimation { duration: Style.duration(120) } }
 
   HoverHandler { id: hover }
 
@@ -75,12 +82,12 @@ Rectangle {
         border.width: 1
         border.color: row.pending ? row.accent : (row.done ? row.muted : Qt.rgba(row.fg.r, row.fg.g, row.fg.b, 0.45))
 
-        Behavior on color { ColorAnimation { duration: 100 } }
+        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
-        Text {
+        PlainText {
           anchors.centerIn: parent
-          text: row.pending ? "·" : (row.done ? "✓" : "")
-          color: row.pending ? row.accent : row.fg
+          text: row.done ? "✓" : ""
+          color: row.fg
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
           font.bold: true
@@ -89,7 +96,7 @@ Rectangle {
         MouseArea {
           anchors.fill: parent
           anchors.margins: -Style.space(3)
-          enabled: row.canWrite && !row.pending
+          enabled: row.canWrite && !row.placeholder
           cursorShape: Qt.PointingHandCursor
           onClicked: row.toggled()
         }
@@ -100,7 +107,7 @@ Rectangle {
         Layout.alignment: Qt.AlignVCenter
         spacing: 2
 
-        Text {
+        PlainText {
           width: parent.width
           text: row.task ? row.task.title : ""
           color: row.done ? row.muted : row.fg
@@ -125,7 +132,7 @@ Rectangle {
                            pillColor(row.task ? row.task.priority : "").g,
                            pillColor(row.task ? row.task.priority : "").b, 0.22)
 
-            Text {
+            PlainText {
               anchors.centerIn: parent
               text: row.task ? row.task.priority.toUpperCase() : ""
               color: pillColor(row.task ? row.task.priority : "")
@@ -135,7 +142,7 @@ Rectangle {
             }
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: row.overdue
             text: row.task ? "overdue " + Qt.formatDate(new Date(row.task.deadline + "T12:00:00"), "d MMM") : ""
@@ -144,7 +151,7 @@ Rectangle {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: row.showDate && !row.overdue
             text: row.task ? Qt.formatDate(new Date(row.task.deadline + "T12:00:00"), "d MMM") : ""
@@ -153,7 +160,7 @@ Rectangle {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: row.task && row.task.time !== ""
             text: row.task ? row.task.time : ""
@@ -162,7 +169,7 @@ Rectangle {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: row.task && row.task.tags && row.task.tags.length > 0
             text: row.task && row.task.tags ? row.task.tags.map(function(tag) { return "@" + tag }).join(" ") : ""
@@ -171,7 +178,7 @@ Rectangle {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: row.task && row.task.estimatedMinutes > 0
             text: row.task ? "~" + row.task.estimatedMinutes + "m" : ""
@@ -180,7 +187,7 @@ Rectangle {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             visible: row.task && row.task.goal
             width: Math.min(implicitWidth + Style.space(6), row.width - Style.space(120))
@@ -200,9 +207,9 @@ Rectangle {
         Layout.alignment: Qt.AlignVCenter
         spacing: Style.space(2)
         opacity: (row.hovered || row.menuOpen) ? 1 : 0
-        enabled: row.canWrite && !row.pending
+        enabled: row.canWrite && !row.placeholder
 
-        Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutQuad } }
+        Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
 
         Button {
           anchors.verticalCenter: parent.verticalCenter

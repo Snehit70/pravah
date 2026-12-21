@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Overlay form that maps to the full surface of `tasks add` / `tasks edit`:
@@ -14,9 +15,9 @@ Item {
 
   property var editingTask: null
   property string defaultDeadline: ""
-  property color fg: Color.foreground
-  property color accent: Color.accent
-  property color urgent: Color.urgent
+  property color fg: Commons.Color.foreground
+  property color accent: Commons.Color.accent
+  property color urgent: Commons.Color.urgent
   property var goals: []
   property string selectedGoalId: ""
 
@@ -105,7 +106,7 @@ Item {
 
   Rectangle {
     anchors.fill: parent
-    color: Color.popups.background
+    color: Commons.Color.popups.background
 
     MouseArea { anchors.fill: parent; onClicked: {} }
 
@@ -127,7 +128,7 @@ Item {
       RowLayout {
         width: parent.width
 
-        Text {
+        PlainText {
           Layout.fillWidth: true
           text: editor.editingTask ? "Edit task" : "New task"
           color: editor.fg
@@ -153,7 +154,7 @@ Item {
         width: parent.width
         spacing: Style.space(3)
 
-        Text {
+        PlainText {
           text: "Notes"
           color: editor.muted
           font.family: Style.font.family
@@ -286,7 +287,7 @@ Item {
         onChanged: function(value) { editor.selectedGoalId = value }
       }
 
-      Text {
+      PlainText {
         visible: editor.error !== ""
         text: editor.error
         color: editor.urgent

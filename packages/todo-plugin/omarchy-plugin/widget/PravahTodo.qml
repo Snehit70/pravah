@@ -3,12 +3,13 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Pravah for Omarchy — a full front-end for the Pravah CLI living in the
 // bar. Tabs mirror the CLI's views (Today, Inbox, Upcoming, Goals);
-// every mutation goes through the CLI's dry-run → apply
-// pipeline (see PravahData) and offers Undo from the operation receipt.
+// every mutation goes through PravahData's write queue, shows at once, and
+// offers Undo from the operation receipt.
 BarWidget {
   id: root
   moduleName: "raja.pravah-todo"
@@ -26,7 +27,6 @@ BarWidget {
   property string searchText: ""
   property var priorityFilter: []
   property string tagFilter: ""
-  property string pendingTaskId: ""
   property bool overdueExpanded: false
   property bool completedExpanded: false
   property var confirmAction: null
@@ -68,11 +68,13 @@ BarWidget {
   }
 
   // ------------------------------------------------------------ palette ---
-  readonly property color fg: root.bar ? root.bar.barForeground : Color.foreground
+  readonly property color fg: root.bar ? root.bar.barForeground : Commons.Color.foreground
   readonly property color muted: Qt.rgba(fg.r, fg.g, fg.b, 0.58)
   readonly property color faint: Qt.rgba(fg.r, fg.g, fg.b, 0.09)
-  readonly property color accent: root.bar ? root.bar.urgent : Color.urgent
-  readonly property color urgent: Color.urgent
+  // The theme accent. The bar API has no accent of its own, and its `urgent`
+  // is the theme's alert colour, which made a healthy Pravah look broken.
+  readonly property color accent: Commons.Color.accent
+  readonly property color urgent: Commons.Color.urgent
 
   // -------------------------------------------------------------- tabs ----
   readonly property var tabList: [
@@ -117,16 +119,9 @@ BarWidget {
   }
 
   // -------------------------------------------------------- interactions ---
-  function toggleTask(task) {
-    var reopening = task.status === "completed"
-    pendingTaskId = task.id
-    var argv = reopening ? store.taskReopenArgv(task) : store.taskCompleteArgv(task)
-    if (!store.submitWrite(argv, reopening ? "Reopening task…" : "Completing task…")) pendingTaskId = ""
-  }
+  function toggleTask(task) { store.toggleTask(task) }
 
-  function unscheduleTask(task) {
-    store.submitWrite(store.taskUnscheduleArgv(task), "Moving task to Inbox…")
-  }
+  function unscheduleTask(task) { store.unscheduleTask(task) }
 
   function openSchedulePicker(task) {
     schedulePicker.targetTask = task
@@ -137,13 +132,11 @@ BarWidget {
     editor.openFor(task, task ? "" : (activeTab === "today" ? store.today : ""), store.goals, presetGoalId || "")
   }
 
-  function unlinkTask(task) {
-    store.submitWrite(store.taskUnlinkArgv(task), "Unlinking task…")
-  }
+  function unlinkTask(task) { store.unlinkTask(task) }
 
   function confirmRemoveTask(task) {
     askConfirm("Remove “" + task.title + "”? It stays recoverable via Undo.", function() {
-      store.submitWrite(store.taskRemoveArgv(task), "Removing task…")
+      store.removeTask(task)
     })
   }
 
@@ -174,7 +167,7 @@ BarWidget {
 
   function undoLast() {
     if (lastOperationId === "") return
-    if (store.submitWrite(store.undoArgv({ operationId: lastOperationId }), "Undoing…")) lastOperationId = ""
+    if (store.undoOperation(lastOperationId)) lastOperationId = ""
   }
 
   function messageFor(envelope) {
@@ -207,7 +200,9 @@ BarWidget {
       tags: parsed.tags,
       estimatedMinutes: parsed.estimatedMinutes
     }
-    if (!store.submitWrite(store.taskAddArgv(fields, ""), "Adding task…")) return
+    // The task shows at once as a placeholder, so the field clears for the
+    // next one while this write is still running.
+    if (!store.addTask(fields, "")) return
     quickInput.text = ""
   }
 
@@ -268,7 +263,7 @@ BarWidget {
           width: 11; height: 11; radius: 6
           anchors.right: parent.right; anchors.top: parent.top
           color: store.overdueTasks.length > 0 ? root.urgent : root.accent
-          Text { anchors.centerIn: parent; text: store.todayTasks.length > 9 ? "9+" : String(store.todayTasks.length); color: Color.background; font.pixelSize: 7; font.bold: true }
+          PlainText { anchors.centerIn: parent; text: store.todayTasks.length > 9 ? "9+" : String(store.todayTasks.length); color: Commons.Color.background; font.pixelSize: 7; font.bold: true }
         }
       }
     }
@@ -342,10 +337,10 @@ BarWidget {
               : (store.canWrite ? "Pravah is healthy" : "Pravah is reachable, credential is read-only")
             delay: 300
             padding: 0
-            background: BorderSurface { color: Color.tooltip.background; borderSpec: Border.flat(Color.tooltip.border, Style.normalBorderWidth); radius: 0 }
-            contentItem: Text {
+            background: BorderSurface { color: Commons.Color.tooltip.background; borderSpec: Border.flat(Commons.Color.tooltip.border, Style.normalBorderWidth); radius: 0 }
+            contentItem: PlainText {
               text: dotTooltip.text
-              color: Color.tooltip.text
+              color: Commons.Color.tooltip.text
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
               leftPadding: Style.space(8)
@@ -360,8 +355,8 @@ BarWidget {
           Layout.fillWidth: true
           spacing: 1
 
-          Text { text: "Pravah"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.title; font.bold: true }
-          Text {
+          PlainText { text: "Pravah"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.title; font.bold: true }
+          PlainText {
             width: parent.width
             text: root.subtitleText
             color: root.muted
@@ -498,15 +493,15 @@ BarWidget {
           placeholderText: root.activeTab === "today"
             ? "Add a task for today — try: Draft spec !p1 @work ~30m"
             : (root.activeTab === "inbox" ? "Capture to Inbox…" : "Add a task…")
-          enabled: store.canWrite && !store.writeBusy
+          enabled: store.canWrite
           selectByMouse: true
           onAccepted: root.quickAdd()
           Keys.onEscapePressed: root.panelOpen = false
         }
 
         Button {
-          text: store.writeLabel === "Adding task…" ? "Adding…" : "Add"
-          enabled: store.canWrite && !store.writeBusy && quickInput.text.trim() !== ""
+          text: "Add"
+          enabled: store.canWrite && quickInput.text.trim() !== ""
           focusable: false
           onClicked: root.quickAdd()
         }
@@ -514,7 +509,7 @@ BarWidget {
         Button {
           iconText: "󰇙"
           tooltipText: "Open the full form (description, tags, estimate…)"
-          enabled: store.canWrite && !store.writeBusy
+          enabled: store.canWrite
           focusable: false
           onClicked: root.openEditor(null)
         }
@@ -527,7 +522,7 @@ BarWidget {
         spacing: Style.space(7)
         visible: root.activeTab === "goals"
 
-        Text {
+        PlainText {
           Layout.fillWidth: true
           text: store.goals.length === 0 ? "No goals yet — give your tasks a why." : "Progress counts every linked task."
           color: root.muted
@@ -538,7 +533,7 @@ BarWidget {
 
         Button {
           text: "New goal"
-          enabled: store.canWrite && !store.writeBusy
+          enabled: store.canWrite
           focusable: false
           onClicked: goalEditor.openFor(null)
         }
@@ -558,12 +553,8 @@ BarWidget {
 
       onSaveRequested: function(fields) {
         editor.close()
-        if (editingTask) {
-          var argv = store.taskEditArgv(editingTask, fields)
-          if (argv.length > 5) store.submitWrite(argv, "Saving task…")
-        } else {
-          store.submitWrite(store.taskAddArgv(fields, ""), "Adding task…")
-        }
+        if (editingTask) store.editTask(editingTask, fields)
+        else store.addTask(fields, "")
       }
       onCanceled: editor.close()
     }
@@ -600,7 +591,7 @@ BarWidget {
       property var targetTask: null
 
       onPicked: function(date) {
-        if (targetTask && date !== "") store.submitWrite(store.taskScheduleArgv(targetTask, date), "Rescheduling task…")
+        if (targetTask && date !== "") store.scheduleTask(targetTask, date)
         targetTask = null
         schedulePicker.close()
       }
@@ -612,9 +603,9 @@ BarWidget {
 
       anchors.fill: parent
       z: 40
-      background: Color.popups.background
+      background: Commons.Color.popups.background
       foreground: root.fg
-      scrim: Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.75)
+      scrim: Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 0.75)
       selectedText: root.fg
       cancelText: "Keep"
       confirmText: "Remove"
@@ -639,7 +630,7 @@ BarWidget {
 
       task: modelData
       today: store.today
-      pending: root.pendingTaskId === modelData.id && store.writeBusy
+      pending: store.pendingTaskIds[modelData.id] === true
       canWrite: store.canWrite
       fg: root.fg
       accent: root.accent
@@ -658,7 +649,7 @@ BarWidget {
   Component {
     id: sectionLabel
 
-    Text {
+    PlainText {
       required property string modelData
 
       text: modelData
@@ -684,14 +675,14 @@ BarWidget {
         radius: Style.space(6)
         color: overdueHeaderMouse.containsMouse ? root.faint : "transparent"
 
-        Behavior on color { ColorAnimation { duration: 100 } }
+        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
         Row {
           anchors.fill: parent
           anchors.leftMargin: Style.space(5)
           spacing: Style.space(5)
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: root.overdueExpanded ? "󰅀" : "󰅂"
             color: root.urgent
@@ -699,7 +690,7 @@ BarWidget {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: "Overdue · " + root.fOverdue.length
             color: root.urgent
@@ -708,9 +699,9 @@ BarWidget {
             font.bold: true
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
-            text: root.overdueExpanded ? "" : "tap to expand"
+            text: root.overdueExpanded ? "" : "click to expand"
             color: root.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -729,7 +720,7 @@ BarWidget {
 
       Repeater { model: root.overdueExpanded ? root.fOverdue : []; delegate: taskDelegate }
 
-      Text {
+      PlainText {
         visible: root.overdueExpanded && root.fOverdue.length > 0 && (root.fToday.length > 0 || root.fCompletedToday.length > 0)
         text: "Today · " + root.fToday.length
         color: root.muted
@@ -747,14 +738,14 @@ BarWidget {
         radius: Style.space(6)
         color: completedHeaderMouse.containsMouse ? root.faint : "transparent"
 
-        Behavior on color { ColorAnimation { duration: 100 } }
+        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
 
         Row {
           anchors.fill: parent
           anchors.leftMargin: Style.space(5)
           spacing: Style.space(5)
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: root.completedExpanded ? "󰅀" : "󰅂"
             color: root.muted
@@ -762,7 +753,7 @@ BarWidget {
             font.pixelSize: Style.font.caption
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
             text: "Completed · " + root.fCompletedToday.length
             color: root.muted
@@ -771,9 +762,9 @@ BarWidget {
             font.bold: true
           }
 
-          Text {
+          PlainText {
             anchors.verticalCenter: parent.verticalCenter
-            text: root.completedExpanded ? "" : "tap to expand"
+            text: root.completedExpanded ? "" : "click to expand"
             color: root.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -801,9 +792,9 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "✓"; color: root.muted; font.pixelSize: 25 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Nothing scheduled for right now" : "Nothing left for today"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Expand Overdue above to work through delayed tasks." : "Capture something below, or pull from the Inbox tab."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "✓"; color: root.muted; font.pixelSize: 25 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Nothing scheduled for right now" : "Nothing left for today"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: root.fOverdue.length > 0 ? "Expand Overdue above to work through delayed tasks." : "Capture something below, or pull from the Inbox tab."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
         }
       }
     }
@@ -827,9 +818,9 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◍"; color: root.muted; font.pixelSize: 22 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Inbox zero"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Capture freely below — triage later."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "◍"; color: root.muted; font.pixelSize: 22 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Inbox zero"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Capture freely below — triage later."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
         }
       }
     }
@@ -851,7 +842,7 @@ BarWidget {
           width: parent.width
           spacing: Style.space(4)
 
-          Text {
+          PlainText {
             text: modelData.label + " · " + modelData.tasks.length
             color: root.muted
             font.family: Style.font.family
@@ -872,9 +863,9 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "→"; color: root.muted; font.pixelSize: 22 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Nothing scheduled in the next 14 days"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "Use a row's ⋯ menu → Change date to plan ahead."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "→"; color: root.muted; font.pixelSize: 22 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Nothing scheduled in the next 14 days"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "Use a row's ⋯ menu → Change date to plan ahead."; color: root.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
         }
       }
     }
@@ -897,8 +888,7 @@ BarWidget {
           tasks: root.tasksForGoal(modelData, store.allTasks)
           today: store.today
           canWrite: store.canWrite
-          pendingTaskId: root.pendingTaskId
-          writeBusy: store.writeBusy
+          pendingTaskIds: store.pendingTaskIds
           fg: root.fg
           accent: root.accent
           urgent: root.urgent
@@ -925,8 +915,8 @@ BarWidget {
           anchors.centerIn: parent
           spacing: Style.space(7)
 
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "◇"; color: root.muted; font.pixelSize: 22 }
-          Text { anchors.horizontalCenter: parent.horizontalCenter; text: "No goals yet"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "◇"; color: root.muted; font.pixelSize: 22 }
+          PlainText { anchors.horizontalCenter: parent.horizontalCenter; text: "No goals yet"; color: root.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall }
         }
       }
     }
@@ -937,14 +927,12 @@ BarWidget {
     target: store
 
     function onWriteSucceeded(envelope) {
-      pendingTaskId = ""
       var op = envelope && envelope.data ? envelope.data.operation : null
       lastOperationId = op && op.undoAvailable === true ? String(op.operationId) : ""
       toast.show(messageFor(envelope), lastOperationId !== "")
     }
 
     function onWriteFailed(message) {
-      pendingTaskId = ""
       lastOperationId = ""
       toast.showError(message)
     }
