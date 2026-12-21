@@ -14,8 +14,7 @@ Rectangle {
   property var tasks: []
   property string today: ""
   property bool canWrite: true
-  property string pendingTaskId: ""
-  property bool writeBusy: false
+  property var pendingTaskIds: ({})
   property color fg: Commons.Color.foreground
   property color accent: Commons.Color.accent
   property color urgent: Commons.Color.urgent
@@ -227,7 +226,7 @@ Rectangle {
 
           task: modelData
           today: card.today
-          pending: card.pendingTaskId === modelData.id && card.writeBusy
+          pending: card.pendingTaskIds[modelData.id] === true
           canWrite: card.canWrite
           fg: card.fg
           accent: card.accent

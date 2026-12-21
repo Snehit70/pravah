@@ -8,8 +8,8 @@ import qs.Ui
 
 // Pravah for Omarchy — a full front-end for the Pravah CLI living in the
 // bar. Tabs mirror the CLI's views (Today, Inbox, Upcoming, Goals);
-// every mutation goes through the CLI's dry-run → apply
-// pipeline (see PravahData) and offers Undo from the operation receipt.
+// every mutation goes through PravahData's write queue, shows at once, and
+// offers Undo from the operation receipt.
 BarWidget {
   id: root
   moduleName: "raja.pravah-todo"
@@ -27,7 +27,6 @@ BarWidget {
   property string searchText: ""
   property var priorityFilter: []
   property string tagFilter: ""
-  property string pendingTaskId: ""
   property bool overdueExpanded: false
   property bool completedExpanded: false
   property var confirmAction: null
@@ -120,16 +119,9 @@ BarWidget {
   }
 
   // -------------------------------------------------------- interactions ---
-  function toggleTask(task) {
-    var reopening = task.status === "completed"
-    pendingTaskId = task.id
-    var argv = reopening ? store.taskReopenArgv(task) : store.taskCompleteArgv(task)
-    if (!store.submitWrite(argv, reopening ? "Reopening task…" : "Completing task…")) pendingTaskId = ""
-  }
+  function toggleTask(task) { store.toggleTask(task) }
 
-  function unscheduleTask(task) {
-    store.submitWrite(store.taskUnscheduleArgv(task), "Moving task to Inbox…")
-  }
+  function unscheduleTask(task) { store.unscheduleTask(task) }
 
   function openSchedulePicker(task) {
     schedulePicker.targetTask = task
@@ -140,13 +132,11 @@ BarWidget {
     editor.openFor(task, task ? "" : (activeTab === "today" ? store.today : ""), store.goals, presetGoalId || "")
   }
 
-  function unlinkTask(task) {
-    store.submitWrite(store.taskUnlinkArgv(task), "Unlinking task…")
-  }
+  function unlinkTask(task) { store.unlinkTask(task) }
 
   function confirmRemoveTask(task) {
     askConfirm("Remove “" + task.title + "”? It stays recoverable via Undo.", function() {
-      store.submitWrite(store.taskRemoveArgv(task), "Removing task…")
+      store.removeTask(task)
     })
   }
 
@@ -177,7 +167,7 @@ BarWidget {
 
   function undoLast() {
     if (lastOperationId === "") return
-    if (store.submitWrite(store.undoArgv({ operationId: lastOperationId }), "Undoing…")) lastOperationId = ""
+    if (store.undoOperation(lastOperationId)) lastOperationId = ""
   }
 
   function messageFor(envelope) {
@@ -210,7 +200,9 @@ BarWidget {
       tags: parsed.tags,
       estimatedMinutes: parsed.estimatedMinutes
     }
-    if (!store.submitWrite(store.taskAddArgv(fields, ""), "Adding task…")) return
+    // The task shows at once as a placeholder, so the field clears for the
+    // next one while this write is still running.
+    if (!store.addTask(fields, "")) return
     quickInput.text = ""
   }
 
@@ -501,15 +493,15 @@ BarWidget {
           placeholderText: root.activeTab === "today"
             ? "Add a task for today — try: Draft spec !p1 @work ~30m"
             : (root.activeTab === "inbox" ? "Capture to Inbox…" : "Add a task…")
-          enabled: store.canWrite && !store.writeBusy
+          enabled: store.canWrite
           selectByMouse: true
           onAccepted: root.quickAdd()
           Keys.onEscapePressed: root.panelOpen = false
         }
 
         Button {
-          text: store.writeLabel === "Adding task…" ? "Adding…" : "Add"
-          enabled: store.canWrite && !store.writeBusy && quickInput.text.trim() !== ""
+          text: "Add"
+          enabled: store.canWrite && quickInput.text.trim() !== ""
           focusable: false
           onClicked: root.quickAdd()
         }
@@ -517,7 +509,7 @@ BarWidget {
         Button {
           iconText: "󰇙"
           tooltipText: "Open the full form (description, tags, estimate…)"
-          enabled: store.canWrite && !store.writeBusy
+          enabled: store.canWrite
           focusable: false
           onClicked: root.openEditor(null)
         }
@@ -541,7 +533,7 @@ BarWidget {
 
         Button {
           text: "New goal"
-          enabled: store.canWrite && !store.writeBusy
+          enabled: store.canWrite
           focusable: false
           onClicked: goalEditor.openFor(null)
         }
@@ -561,12 +553,8 @@ BarWidget {
 
       onSaveRequested: function(fields) {
         editor.close()
-        if (editingTask) {
-          var argv = store.taskEditArgv(editingTask, fields)
-          if (argv.length > 5) store.submitWrite(argv, "Saving task…")
-        } else {
-          store.submitWrite(store.taskAddArgv(fields, ""), "Adding task…")
-        }
+        if (editingTask) store.editTask(editingTask, fields)
+        else store.addTask(fields, "")
       }
       onCanceled: editor.close()
     }
@@ -603,7 +591,7 @@ BarWidget {
       property var targetTask: null
 
       onPicked: function(date) {
-        if (targetTask && date !== "") store.submitWrite(store.taskScheduleArgv(targetTask, date), "Rescheduling task…")
+        if (targetTask && date !== "") store.scheduleTask(targetTask, date)
         targetTask = null
         schedulePicker.close()
       }
@@ -642,7 +630,7 @@ BarWidget {
 
       task: modelData
       today: store.today
-      pending: root.pendingTaskId === modelData.id && store.writeBusy
+      pending: store.pendingTaskIds[modelData.id] === true
       canWrite: store.canWrite
       fg: root.fg
       accent: root.accent
@@ -900,8 +888,7 @@ BarWidget {
           tasks: root.tasksForGoal(modelData, store.allTasks)
           today: store.today
           canWrite: store.canWrite
-          pendingTaskId: root.pendingTaskId
-          writeBusy: store.writeBusy
+          pendingTaskIds: store.pendingTaskIds
           fg: root.fg
           accent: root.accent
           urgent: root.urgent
@@ -940,14 +927,12 @@ BarWidget {
     target: store
 
     function onWriteSucceeded(envelope) {
-      pendingTaskId = ""
       var op = envelope && envelope.data ? envelope.data.operation : null
       lastOperationId = op && op.undoAvailable === true ? String(op.operationId) : ""
       toast.show(messageFor(envelope), lastOperationId !== "")
     }
 
     function onWriteFailed(message) {
-      pendingTaskId = ""
       lastOperationId = ""
       toast.showError(message)
     }

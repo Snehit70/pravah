@@ -4,7 +4,8 @@ import Quickshell.Io
 
 // Headless contract tests for PravahData.qml. Instantiates the real data
 // layer against fake-pravah and asserts horizons, argv, envelope parsing,
-// token parsing, filters, and the dry-run → apply write pipeline.
+// token parsing, filters, and the write queue: dry-run only for edits and
+// removals, coalescing, optimistic patches, and rollback on failure.
 ShellRoot {
   id: root
 
@@ -13,6 +14,8 @@ ShellRoot {
   property var failures: []
   property int phase: 0
   property bool finished: false
+  property var cliRawTasks: null
+  property int queuedSuccesses: 0
 
   PravahData {
     id: store
@@ -71,6 +74,12 @@ ShellRoot {
 
   function argvEq(name, actual, expected) {
     eq(name, JSON.stringify(actual), JSON.stringify(expected))
+  }
+
+  function taskIn(list, id) {
+    for (var i = 0; i < list.length; i++)
+      if (list[i].id === id) return list[i]
+    return null
   }
 
   function runSyncTests() {
@@ -249,6 +258,27 @@ ShellRoot {
       store.cli, "tasks", "complete", "t1", "--json",
       "--dry-run", "--idempotency-key", "omarchy-widget-test"
     ])
+
+    // Only edits and removals pay for a preview round trip.
+    ok("no dry-run: complete", store.needsDryRun(store.taskCompleteArgv(task)) === false)
+    ok("no dry-run: reopen", store.needsDryRun(store.taskReopenArgv(task)) === false)
+    ok("no dry-run: add", store.needsDryRun(addDefault) === false)
+    ok("no dry-run: schedule", store.needsDryRun(store.taskScheduleArgv(task, "2026-09-05")) === false)
+    ok("no dry-run: unlink", store.needsDryRun(store.taskUnlinkArgv(task)) === false)
+    ok("no dry-run: goal add", store.needsDryRun(goalAdd) === false)
+    ok("no dry-run: undo", store.needsDryRun(store.undoArgv({ operationId: "op1" })) === false)
+    ok("dry-run: task edit", store.needsDryRun(editDesc) === true)
+    ok("dry-run: task remove", store.needsDryRun(store.taskRemoveArgv(task)) === true)
+    ok("dry-run: goal edit", store.needsDryRun(goalEdit) === true)
+    ok("dry-run: goal remove", store.needsDryRun(store.goalRemoveArgv({ id: "g1" })) === true)
+
+    // An unchanged task form writes nothing.
+    ok("editTask no-op writes nothing", store.editTask(task, { title: "Old", description: "", deadline: "2026-09-04", time: "09:00", priority: "p1", tags: ["x"], estimatedMinutes: 30 }) === false)
+    eq("editTask no-op queues nothing", store.queuedWrites, 0)
+
+    eq("created id from operation", store.createdTaskId({ data: { target: { id: "pending" }, operation: { targetId: "t9" } } }), "t9")
+    eq("created id ignores pending target", store.createdTaskId({ data: { target: { id: "pending" } } }), "")
+    eq("created id from target", store.createdTaskId({ data: { target: { id: "t8" } } }), "t8")
   }
 
   function runHorizonTests() {
@@ -309,14 +339,29 @@ ShellRoot {
         ok("write envelope ok", envelope && envelope.ok === true)
         eq("write action", envelope.data.action, "tasks.complete")
         eq("write operation", envelope.data.operation.operationId, "op_test_1")
+        eq("writeBusy after the only write", store.writeBusy, false)
+        eq("pending cleared after write", store.pendingTaskIds["t_today_p1"] === true, false)
+        // The stub does not persist writes, so the refreshed list would still
+        // say "timeline"; the patch holds until Pravah shows the change.
+        eq("optimistic patch survives success", taskIn(store.allTasks, "t_today_p1").status, "completed")
         phase = 31
         logCat.running = true
         return
       }
-      if (phase === 5) {
-        ok("add write envelope ok", envelope && envelope.ok === true)
-        eq("add write action", envelope.data.action, "tasks.add")
-        phase = 51
+      if (phase === 32) {
+        queuedSuccesses += 1
+        if (queuedSuccesses === 1) {
+          eq("queue runs schedule first", envelope.data.action, "tasks.schedule")
+          eq("one write still queued", store.queuedWrites, 1)
+          return
+        }
+        eq("queue runs add second", envelope.data.action, "tasks.add")
+        eq("queue drained", store.queuedWrites, 0)
+        var settled = null
+        for (var i = 0; i < store._overlay.length; i++)
+          if (store._overlay[i].insert) settled = store._overlay[i]
+        ok("placeholder learns the created id", settled !== null && settled.realId === "t_new")
+        phase = 33
         logCat.running = true
       }
     }
@@ -324,7 +369,10 @@ ShellRoot {
       if (phase !== 4) return
       eq("fail message", message, "stub refused remove")
       eq("writeBusy after fail", store.writeBusy, false)
-      finish()
+      ok("failed remove rolls back", taskIn(store.inboxTasks, "t_inbox") !== null)
+      eq("pending cleared after fail", store.pendingTaskIds["t_inbox"] === true, false)
+      phase = 41
+      logCat.running = true
     }
   }
 
@@ -364,9 +412,16 @@ ShellRoot {
           store.canWrite = true
           return blocked === false
         })())
+        cliRawTasks = store._rawTasks
         phase = 3
-        var started = store.submitWrite(store.taskCompleteArgv({ id: "t_today_p1" }), "Completing…")
+        var started = store.completeTask(taskIn(store.allTasks, "t_today_p1"))
         ok("write accepted", started === true)
+        // Optimistic: the list changes before the CLI answers.
+        eq("complete shows at once", taskIn(store.allTasks, "t_today_p1").status, "completed")
+        ok("complete leaves today at once", taskIn(store.todayTasks, "t_today_p1") === null)
+        ok("complete counts as done today", taskIn(store.completedToday, "t_today_p1") !== null)
+        eq("completing task is pending", store.pendingTaskIds["t_today_p1"], true)
+        eq("writeBusy while writing", store.writeBusy, true)
         return
       }
       if (phase === 6) {
@@ -439,6 +494,22 @@ ShellRoot {
     eq("watch canonical completed id", watchStore.completedToday[0].id, "c_done")
     eq("watch canonical goal description", watchStore.goals[0].description, "why")
 
+    // The daemon rewrites the file every minute with a new generatedAt. Equal
+    // content must not replace the lists, or every view rebuilds for nothing.
+    var canonTasks = watchStore._rawTasks
+    var canonGoals = watchStore.goals
+    watchStore.applySnapshotText(JSON.stringify({
+      version: 1, generatedAt: Date.now() + 1, day: "2026-05-04",
+      counts: {},
+      tasks: [
+        { _id: "c_board", title: "Canon board", deadline: "2026-05-04", description: "d", tags: ["h"], estimatedMinutes: 20, goalId: "g9" },
+        { _id: "c_done", title: "Canon done", deadline: "2026-04-01", completedAt: noon, description: "did", tags: ["w"], estimatedMinutes: 5, goalId: "g9" }
+      ],
+      goals: [{ id: "g9", text: "Canon goal", description: "why", linkedTasks: 1, completedTasks: 1 }]
+    }))
+    ok("heartbeat keeps the task list", watchStore._rawTasks === canonTasks)
+    ok("heartbeat keeps the goal list", watchStore.goals === canonGoals)
+
     // A degraded snapshot surfaces the failing query instead of looking current.
     watchStore.applySnapshotText(JSON.stringify({
       version: 1, generatedAt: Date.now(), day: "2026-05-04",
@@ -508,18 +579,30 @@ ShellRoot {
   function inspectWriteLog(log) {
     if (phase === 31) {
       var lines = writeLines(log, "tasks complete")
-      ok("write two complete calls", lines.length >= 2)
-      if (lines.length >= 2) {
-        ok("write dry-run first", lines[0].indexOf("--dry-run") !== -1)
-        ok("write apply has no dry-run", lines[1].indexOf("--dry-run") === -1)
-        var key0 = idempotencyKey(lines[0])
-        var key1 = idempotencyKey(lines[1])
-        ok("write shared idempotency key", key0 && key0 === key1 && String(key0).indexOf("omarchy-widget-") === 0)
+      eq("complete is one call", lines.length, 1)
+      if (lines.length === 1) {
+        ok("complete has no dry-run", lines[0].indexOf("--dry-run") === -1)
+        ok("complete has an idempotency key", idempotencyKey(lines[0]).indexOf("omarchy-widget-") === 0)
       } else {
         failures.push("write log was: " + String(log || "").replace(/\n/g, " | "))
       }
-      phase = 5
-      var started = store.submitWrite(store.taskAddArgv({
+
+      phase = 32
+      // The schedule starts at once; the rest wait behind it.
+      ok("schedule accepted", store.scheduleTask(taskIn(store.allTasks, "t_tomorrow"), store.addDays(store.today, 2)) === true)
+      eq("reschedule shows at once", taskIn(store.allTasks, "t_tomorrow").deadline, store.addDays(store.today, 2))
+
+      // Complete then un-complete while queued: the pair cancels out and
+      // never reaches the CLI.
+      ok("queued complete accepted", store.completeTask(taskIn(store.allTasks, "t_today_p3")) === true)
+      eq("queued complete shows at once", taskIn(store.allTasks, "t_today_p3").status, "completed")
+      eq("queued task is pending", store.pendingTaskIds["t_today_p3"], true)
+      ok("toggle back accepted", store.toggleTask(taskIn(store.allTasks, "t_today_p3")) === true)
+      eq("toggle back restores status", taskIn(store.allTasks, "t_today_p3").status, "timeline")
+      eq("cancelled pair is not pending", store.pendingTaskIds["t_today_p3"] === true, false)
+      eq("cancelled pair leaves one write", store.queuedWrites, 1)
+
+      var added = store.addTask({
         title: "Widget add repro",
         description: "",
         deadline: "2026-09-04",
@@ -527,27 +610,55 @@ ShellRoot {
         priority: "",
         tags: [],
         estimatedMinutes: 0
-      }, ""), "Adding…")
-      ok("add write accepted", started === true)
+      }, "")
+      ok("add accepted while busy", added === true)
+      eq("add queued behind schedule", store.queuedWrites, 2)
+      var placeholder = null
+      for (var p = 0; p < store.allTasks.length; p++)
+        if (store.allTasks[p].placeholder === true) placeholder = store.allTasks[p]
+      ok("add shows a placeholder at once", placeholder !== null && placeholder.title === "Widget add repro")
+      ok("placeholder has a local id", placeholder !== null && placeholder.id.indexOf("pending-") === 0)
+      ok("placeholder cannot be toggled", placeholder !== null && store.toggleTask(placeholder) === false)
       return
     }
-    if (phase === 51) {
+    if (phase === 33) {
+      var scheduleLines = writeLines(log, "tasks schedule")
       var addLines = writeLines(log, "tasks add")
-      ok("write two add calls", addLines.length >= 2)
-      if (addLines.length >= 2) {
-        ok("add dry-run first", addLines[0].indexOf("--dry-run") !== -1)
-        ok("add apply has no dry-run", addLines[1].indexOf("--dry-run") === -1)
-        ok("add dry-run keeps text out of argv", flagsBeforeSentinel(addLines[0], true))
-        ok("add apply keeps text out of argv", flagsBeforeSentinel(addLines[1], false))
-        var addKey0 = idempotencyKey(addLines[0])
-        var addKey1 = idempotencyKey(addLines[1])
-        ok("add shared idempotency key", addKey0 && addKey0 === addKey1 && String(addKey0).indexOf("omarchy-widget-") === 0)
+      eq("schedule is one call", scheduleLines.length, 1)
+      eq("add is one call", addLines.length, 1)
+      eq("cancelled complete never ran", writeLines(log, "tasks complete t_today_p3").length, 0)
+      eq("cancelled reopen never ran", writeLines(log, "tasks reopen").length, 0)
+      var raw = String(log || "")
+      ok("queue keeps order", raw.indexOf("tasks schedule") !== -1 && raw.indexOf("tasks schedule") < raw.indexOf("tasks add"))
+      if (addLines.length === 1) {
+        ok("add has no dry-run", addLines[0].indexOf("--dry-run") === -1)
+        ok("add keeps text out of argv", flagsBeforeSentinel(addLines[0], false))
       } else {
-        failures.push("add write log was: " + String(log || "").replace(/\n/g, " | "))
+        failures.push("add write log was: " + raw.replace(/\n/g, " | "))
       }
+
       phase = 4
-      var failStarted = store.submitWrite(store.taskRemoveArgv({ id: "t_inbox" }), "Removing…")
+      var failStarted = store.removeTask(taskIn(store.allTasks, "t_inbox"))
       ok("failing write accepted", failStarted === true)
+      ok("remove hides at once", taskIn(store.inboxTasks, "t_inbox") === null)
+      return
+    }
+    if (phase === 41) {
+      var removeLines = writeLines(log, "tasks remove")
+      eq("remove previews then applies", removeLines.length, 2)
+      if (removeLines.length === 2) {
+        ok("remove dry-run first", removeLines[0].indexOf("--dry-run") !== -1)
+        ok("remove apply has no dry-run", removeLines[1].indexOf("--dry-run") === -1)
+        var key0 = idempotencyKey(removeLines[0])
+        ok("remove shared idempotency key", key0 !== "" && key0 === idempotencyKey(removeLines[1]))
+      }
+      // CLI rereads returned the same data, so the list was left alone.
+      ok("cli refresh keeps the same task array", store._rawTasks === cliRawTasks)
+      // The complete from phase 3 is still held (the stub never shows it), so
+      // undoing it must drop the patch rather than wait out the timeout.
+      ok("undo accepted", store.undoOperation("op_test_1") === true)
+      eq("undo drops the held patch", taskIn(store.allTasks, "t_today_p1").status, "timeline")
+      phase = 6
     }
   }
 

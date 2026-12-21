@@ -13,7 +13,7 @@ capability in a native panel — no terminal needed for daily planning.
 - **Upcoming** — the next 14 days grouped by date, like `pravah upcoming`.
 - **Goals** — goals with linked-task progress bars, add / edit / remove.
 
-**Actions** (all writes go through the CLI's dry-run → apply safety flow):
+**Actions** (every change shows in the list at once; see [Writes](#writes)):
 
 - Quick capture with tokens: `Draft spec !p1 @work ~30m 9:30` sets priority,
   tags, estimate, and time inline. `⋯` opens the full form (description,
@@ -30,6 +30,24 @@ capability in a native panel — no terminal needed for daily planning.
 The bar icon keeps a live badge of today's remaining tasks and turns red
 when anything is overdue. The last good list is kept visible when a refresh
 fails.
+
+## Writes
+
+- **Shown at once.** Completing, rescheduling, unlinking, removing, editing,
+  and adding change the list before the CLI answers. A new task appears as a
+  dimmed row until Pravah confirms it. If a write fails, the change is rolled
+  back and the error shows in the toast.
+- **Queued, never blocked.** Writes run one at a time in the order you made
+  them, and the panel keeps taking input while they run. Clicking a checkbox
+  twice before the first click is sent cancels both, so nothing reaches
+  Pravah.
+- **Previewed only where it matters.** Edits and removals run `--dry-run`
+  first, because they can change several fields or delete data. One-click
+  reversible actions (complete, reopen, schedule, move to Inbox, unlink, add,
+  undo) skip the preview, which saves one process and one task lookup per
+  click.
+- **One reread per burst.** With the `cli` transport the widget rereads tasks
+  and goals once, after the queue empties, rather than after every write.
 
 ## Requirements
 
@@ -141,8 +159,8 @@ Available methods: `open`, `close`, `toggle`, `refresh`.
 Configurable through the widget's settings (shell.json entry or the shell's
 widget settings UI):
 
-- `transport` — read transport, default `cli`. Set to `watch` to read the
-  snapshot that `pravah watch` maintains instead of polling the HTTP API.
+- `transport` — read transport, default `watch` (the snapshot that
+  `pravah watch` maintains). Set to `cli` to poll the HTTP API instead.
 - `pollIntervalSec` — refresh cadence, default 300 (min 10). Right click still refreshes immediately. Ignored in `watch` transport.
 - `defaultTab` — which tab opens on click, default `today`.
 - `showCompleted` — show the completed section on Today, default `On`.
@@ -185,17 +203,17 @@ Omarchy shell kit skip with exit 0.
 
 The suite covers envelope parsing, task/goal/operation normalization,
 today/overdue/upcoming/inbox horizons, quick-add tokens, argv builders,
-filters, health, and the dry-run → apply write pipeline with a shared
-idempotency key.
+filters, health, the watch snapshot (including skipping heartbeat rewrites
+with unchanged content), and the write queue: which commands preview, queue
+order, cancelling toggles, optimistic changes, and rollback on failure.
 
 ## Notes
 
 - The widget only ever runs the v2 CLI contract (`tasks list/add/edit/
   complete/reopen/schedule/unschedule/remove`, `goals …`,
-  `operations list/undo`, `doctor`, `auth status`). Every write previews
-  with `--dry-run` first and applies with the same argv plus a shared
-  `--idempotency-key`, so the dry-run/apply pair for one submission is
-  safe. Each new submission mints a fresh key, so a manual retry after
-  an ambiguous result is not deduplicated.
+  `operations list/undo`, `doctor`, `auth status`). Every write carries an
+  `--idempotency-key`; edits and removals preview with `--dry-run` under
+  the same key before applying. Each new submission mints a fresh key, so
+  a manual retry after an ambiguous result is not deduplicated.
 - `auth login` / `auth logout` are intentionally not in the panel —
   credentials should never flow through a GUI surface.

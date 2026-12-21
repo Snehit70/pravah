@@ -216,6 +216,11 @@ if command.startswith("tasks ") or command.startswith("goals ") or command == "o
         if a.startswith("t_") or a.startswith("g_") or a.startswith("op_"):
             target_id = a
             break
+    # Like the real CLI: an add receipt's target is still "pending"; the new
+    # id is on the operation record.
+    created_id = "t_new" if command == "tasks add" else target_id
+    if command == "tasks add":
+        target_id = "pending"
     key = opt("--idempotency-key") or ""
     data = {
         "action": action,
@@ -226,6 +231,7 @@ if command.startswith("tasks ") or command.startswith("goals ") or command == "o
     if not dry_run:
         data["operation"] = {
             "operationId": "op_test_1",
+            "targetId": created_id,
             "undoAvailable": True,
             "undoExpiresAt": "2099-01-01T00:00:00.000Z",
         }
