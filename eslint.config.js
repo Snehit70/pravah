@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'convex/_generated', 'packages/*/dist']),
+  globalIgnores(['dist', 'convex/_generated', 'packages/*/dist', 'packages/todo-plugin/omarchy-plugin']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
