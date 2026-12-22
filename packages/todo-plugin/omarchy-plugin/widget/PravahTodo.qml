@@ -197,6 +197,8 @@ BarWidget {
   }
 
   function resetCursor() {
+    // The new first row must scroll into view even if the pointer moved last.
+    cursorFromPointer = false
     cursorKey = ""
     cursorIndex = 0
     syncCursor()
