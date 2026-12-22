@@ -95,11 +95,11 @@ if [[ ! -d "$SHELL_KIT/Ui" || ! -d "$SHELL_KIT/Commons" ]]; then
 fi
 ln -s "$SHELL_KIT/Ui" "$WORKDIR/Ui"
 ln -s "$SHELL_KIT/Commons" "$WORKDIR/Commons"
-for component in PravahEditor PravahGoalEditor PravahDatePicker PlainText; do
+for component in PravahEditor PravahGoalEditor PravahDatePicker PravahTriage PlainText; do
   ln -s "$ROOT/omarchy-plugin/widget/$component.qml" "$WORKDIR/$component.qml"
 done
 cp "$TESTS/Layout.qml" "$WORKDIR/Layout.qml"
-if ! timeout 10s quickshell -p "$WORKDIR/Layout.qml" --no-duplicate >"$WORKDIR/layout.out" 2>&1; then
+if ! timeout 12s quickshell -p "$WORKDIR/Layout.qml" --no-duplicate >"$WORKDIR/layout.out" 2>&1; then
   cat "$WORKDIR/layout.out"
   exit 1
 fi

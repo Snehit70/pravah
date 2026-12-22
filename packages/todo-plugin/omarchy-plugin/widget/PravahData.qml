@@ -75,8 +75,12 @@ QtObject {
   // Task ids with a write running or queued, as an id → true map.
   property var pendingTaskIds: ({})
 
-  signal writeSucceeded(var envelope)
-  signal writeFailed(string message)
+  // `group` is the operation group the write belonged to, or "".
+  signal writeSucceeded(var envelope, string group)
+  signal writeFailed(string message, string group)
+  // Every write of a group has run or been dropped. Not sent for a group
+  // that was undone first.
+  signal groupSettled(string group, int succeeded, int failed)
 
   // Raw tasks as returned by `tasks list --all`; `allTasks` is the same
   // list with each task's goal stitched in from the goal summaries and the
@@ -89,8 +93,12 @@ QtObject {
   property string _snapshotBody: ""
   property var _writeQueue: []
   property int _jobSeq: 0
+  // Per operation group: { ok, failed } while its writes run, and the groups
+  // with at least one write that reached Pravah (only those need an undo).
+  property var _groupStats: ({})
+  property var _landedGroups: ({})
   property bool _refreshAfterWrites: false
-  // Optimistic patches: { jobId, taskId, patch | hide | insert, settledAt, realId }.
+  // Optimistic patches: { jobId, group, taskId, patch | hide | insert, settledAt, realId, operationId }.
   property var _overlay: []
   property int _pendingReads: 0
   property bool _refreshQueued: false
@@ -292,16 +300,43 @@ QtObject {
     return (typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)) ? value : ""
   }
 
-  // Quick-add tokens: Fix leak !p1 @home ~30m 9:30 → fields + title.
+  // Quick-add tokens: Fix leak !p1 @home ~30m 9:30 fri → fields + title.
+  // Priority, tags, estimate and time count anywhere. A date counts only in
+  // the run of tokens that ends the text, so "Prepare monday standup" keeps
+  // its Monday in the title while "Standup notes monday 9:30" is scheduled.
   // Unknown tokens stay in the title. If every token is consumed, the
   // original string is kept as the title so "!p1" still captures.
-  function parseQuickAdd(raw) {
+  // `day` stands in for today (tests pass a fixed one).
+  function parseQuickAdd(raw, day) {
     var text = String(raw || "").trim()
     if (text === "") return null
-    var fields = { title: "", priority: "", tags: [], estimatedMinutes: 0, time: "" }
+    var base = readDate(day) || today
+    var fields = { title: "", priority: "", tags: [], estimatedMinutes: 0, time: "", deadline: "" }
     var tokens = text.split(/\s+/)
+
+    var start = tokens.length
+    while (start > 0) {
+      var prev = tokens[start - 1]
+      if (_modifierToken(prev) || quickDate(prev, base) !== "") { start -= 1; continue }
+      if (start >= 2 && /^week$/i.test(prev) && /^next$/i.test(tokens[start - 2])) { start -= 2; continue }
+      break
+    }
+    // The last date in that run wins; an earlier one stays in the title.
+    var dateAt = -1
+    var dateLen = 0
+    for (var j = start; j < tokens.length; j++) {
+      var when = quickDate(tokens[j], base)
+      if (when === "" && j + 1 < tokens.length && /^next$/i.test(tokens[j]) && /^week$/i.test(tokens[j + 1])) {
+        when = weekdayAfter(base, 1)
+        if (when !== "") { fields.deadline = when; dateAt = j; dateLen = 2; j += 1 }
+        continue
+      }
+      if (when !== "") { fields.deadline = when; dateAt = j; dateLen = 1 }
+    }
+
     var kept = []
     for (var i = 0; i < tokens.length; i++) {
+      if (dateAt !== -1 && i >= dateAt && i < dateAt + dateLen) continue
       var tok = tokens[i]
       var m
       if ((m = tok.match(/^![pP]([1-3])$/))) { fields.priority = "p" + m[1]; continue }
@@ -319,6 +354,42 @@ QtObject {
     var title = kept.join(" ")
     fields.title = title === "" ? text : title
     return fields
+  }
+
+  function _modifierToken(tok) {
+    return /^![pP][1-3]$/.test(tok) || /^@[^\s,]+$/.test(tok) || /^~\d+(m|min|h)?$/i.test(tok)
+      || /^([01]?\d|2[0-3]):[0-5]\d$/.test(tok)
+  }
+
+  readonly property var _weekdayNames: ({
+    sun: 0, sunday: 0, mon: 1, monday: 1, tue: 2, tues: 2, tuesday: 2, wed: 3, wednesday: 3,
+    thu: 4, thur: 4, thurs: 4, thursday: 4, fri: 5, friday: 5, sat: 6, saturday: 6
+  })
+
+  // One quick-add date word as YYYY-MM-DD, or "": today, tomorrow (tmr,
+  // tmrw), a weekday (the next one after `base`, so "fri" on a Friday is a
+  // week out), +3d / +2w, or a YYYY-MM-DD date.
+  function quickDate(tok, base) {
+    var t = String(tok || "").toLowerCase()
+    if (t === "today") return base
+    if (t === "tomorrow" || t === "tmr" || t === "tmrw") return addDays(base, 1)
+    if (_weekdayNames.hasOwnProperty(t)) return weekdayAfter(base, _weekdayNames[t])
+    var m = t.match(/^\+(\d{1,3})([dw])$/)
+    if (m) return addDays(base, parseInt(m[1], 10) * (m[2] === "w" ? 7 : 1))
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+      var d = new Date(t + "T12:00:00")
+      if (!isNaN(d.getTime()) && Qt.formatDate(d, "yyyy-MM-dd") === t) return t
+    }
+    return ""
+  }
+
+  // The next `weekday` (0 = Sunday) after `isoDay`, never `isoDay` itself.
+  function weekdayAfter(isoDay, weekday) {
+    var d = new Date(String(isoDay) + "T12:00:00")
+    if (isNaN(d.getTime())) return ""
+    var ahead = (weekday - d.getDay() + 7) % 7
+    d.setDate(d.getDate() + (ahead === 0 ? 7 : ahead))
+    return Qt.formatDate(d, "yyyy-MM-dd")
   }
 
   function passesFilters(t, searchText, priorityFilter, tagFilter) {
@@ -835,38 +906,66 @@ QtObject {
   //             both are dropped
   //   overlay   optimistic patch: { taskId, patch } | { taskId, hide: true }
   //             | { insert: task }
+  //   group     operation group id, so one undo reverts every write in it
   // Returns false only when the credential lacks tasks:write.
   function submitWrite(baseArgv, label, opts) {
     if (!canWrite) return false
     var o = opts || {}
+    var group = o.group ? String(o.group) : ""
     lastWriteError = ""
+    var supersededGroup = ""
     if (o.coalesce) {
       for (var i = _writeQueue.length - 1; i >= 0; i--) {
         if (_writeQueue[i].coalesce !== o.coalesce) continue
         var superseded = _writeQueue.splice(i, 1)[0]
         _dropOverlay(superseded.id)
-        if (o.toggle) { _syncWriteState(); return true }
+        supersededGroup = superseded.group
+        if (o.toggle) {
+          _syncWriteState()
+          _settleGroup(supersededGroup)
+          return true
+        }
         break
       }
     }
     var key = "omarchy-widget-" + Date.now() + "-" + Math.floor(Math.random() * 1000000)
     var privateWrite = extractPrivateInput(baseArgv)
+    var flags = group !== "" ? ["--operation-group-id", group, "--idempotency-key", key] : ["--idempotency-key", key]
     _jobSeq += 1
     var job = {
       id: _jobSeq,
       label: label,
-      argv: withWriteFlags(privateWrite.argv, ["--idempotency-key", key]),
-      dryArgv: needsDryRun(baseArgv) ? withWriteFlags(privateWrite.argv, ["--dry-run", "--idempotency-key", key]) : null,
+      argv: withWriteFlags(privateWrite.argv, flags),
+      dryArgv: needsDryRun(baseArgv) ? withWriteFlags(privateWrite.argv, ["--dry-run"].concat(flags)) : null,
       privateInput: privateWrite.input,
       taskId: o.taskId || "",
       coalesce: o.coalesce || "",
+      group: group,
       applying: false
     }
+    if (group !== "" && !_groupStats[group]) _groupStats[group] = { ok: 0, failed: 0 }
     _writeQueue.push(job)
-    if (o.overlay) _addOverlay(job.id, o.overlay)
+    if (o.overlay) _addOverlay(job.id, o.overlay, group)
     _syncWriteState()
+    if (supersededGroup !== group) _settleGroup(supersededGroup)
     runNextWrite()
     return true
+  }
+
+  // Sends groupSettled once no write of `group` is running or queued.
+  function _settleGroup(group) {
+    if (!group) return
+    if (_write && _write.group === group) return
+    for (var i = 0; i < _writeQueue.length; i++)
+      if (_writeQueue[i].group === group) return
+    var stats = _groupStats[group]
+    if (!stats) return
+    delete _groupStats[group]
+    groupSettled(group, stats.ok, stats.failed)
+  }
+
+  function _countGroup(group, field) {
+    if (group && _groupStats[group]) _groupStats[group][field] += 1
   }
 
   function runNextWrite() {
@@ -896,28 +995,37 @@ QtObject {
     _refreshAfterWrites = true
     _settleOverlay(job.id, env)
     _syncWriteState()
-    writeSucceeded(env)
+    if (job.group) {
+      _landedGroups[job.group] = true
+      _countGroup(job.group, "ok")
+    }
+    writeSucceeded(env, job.group || "")
+    _settleGroup(job.group)
     _continueWrites()
   }
 
   function failWrite(message) {
     var job = _write
     _write = null
+    var groups = []
     if (job) {
       _dropOverlay(job.id)
+      if (job.group) { _countGroup(job.group, "failed"); groups.push(job.group) }
       // Writes queued behind this one for the same target assumed it would
       // land; applying them now would act on state that never existed.
       if (job.coalesce) {
         for (var i = _writeQueue.length - 1; i >= 0; i--) {
           if (_writeQueue[i].coalesce !== job.coalesce) continue
-          _dropOverlay(_writeQueue[i].id)
-          _writeQueue.splice(i, 1)
+          var dropped = _writeQueue.splice(i, 1)[0]
+          _dropOverlay(dropped.id)
+          if (dropped.group) { _countGroup(dropped.group, "failed"); groups.push(dropped.group) }
         }
       }
     }
     lastWriteError = String(message || "Pravah command failed").slice(0, 240)
     _syncWriteState()
-    writeFailed(lastWriteError)
+    writeFailed(lastWriteError, job && job.group ? job.group : "")
+    for (var g = 0; g < groups.length; g++) _settleGroup(groups[g])
     _continueWrites()
   }
 
@@ -951,8 +1059,8 @@ QtObject {
     onTriggered: root._pruneOverlay()
   }
 
-  function _addOverlay(jobId, spec) {
-    var entry = { jobId: jobId, taskId: spec.taskId || "", patch: spec.patch || null, hide: spec.hide === true, insert: null, settledAt: 0, realId: "", operationId: "" }
+  function _addOverlay(jobId, spec, group) {
+    var entry = { jobId: jobId, group: group || "", taskId: spec.taskId || "", patch: spec.patch || null, hide: spec.hide === true, insert: null, settledAt: 0, realId: "", operationId: "" }
     if (spec.insert) {
       entry.insert = spec.insert
       entry.insert.id = "pending-" + jobId
@@ -1124,12 +1232,49 @@ QtObject {
     return task.status === "completed" ? reopenTask(task) : completeTask(task)
   }
 
-  function scheduleTask(task, date) {
+  // `group` (optional) files the write under an operation group.
+  function scheduleTask(task, date, group) {
     var patch = { deadline: date }
     if (isActive(task)) patch.status = "timeline"
     return submitWrite(taskScheduleArgv(task, date), "Rescheduling task…", {
-      taskId: task.id, coalesce: "date:" + task.id,
+      taskId: task.id, coalesce: "date:" + task.id, group: group || "",
       overlay: { taskId: task.id, patch: patch }
+    })
+  }
+
+  // Schedules every task onto `date` as one operation group, so a single
+  // undo puts them all back. Returns the group id, or "" when nothing was
+  // queued.
+  function scheduleTasks(tasks, date) {
+    var group = newGroupId("move")
+    var queued = 0
+    for (var i = 0; tasks && i < tasks.length; i++) {
+      var task = tasks[i]
+      if (!task || !task.id || task.placeholder === true || task.deadline === date) continue
+      if (scheduleTask(task, date, group)) queued += 1
+    }
+    return queued > 0 ? group : ""
+  }
+
+  function newGroupId(kind) {
+    return "grp_omarchy_" + kind + "_" + Date.now() + "_" + Math.floor(Math.random() * 1000000)
+  }
+
+  function linkTask(task, goalId, group) {
+    return submitWrite(taskLinkArgv(task, goalId), "Linking task…", {
+      taskId: task.id, coalesce: "goal:" + task.id, group: group || "",
+      overlay: { taskId: task.id, patch: { goal: goalRef(goalId) } }
+    })
+  }
+
+  // `priority` is "p1" | "p2" | "p3" | "". This is a task edit, so it takes
+  // the dry-run round trip like any other edit.
+  function setPriority(task, priority, group) {
+    if ((task.priority || "") === priority) return false
+    var argv = [cli, "tasks", "edit", task.id, "--json", "--priority", priority === "" ? "clear" : priority]
+    return submitWrite(argv, "Setting priority…", {
+      taskId: task.id, coalesce: "priority:" + task.id, group: group || "",
+      overlay: { taskId: task.id, patch: { priority: priority } }
     })
   }
 
@@ -1149,9 +1294,9 @@ QtObject {
     })
   }
 
-  function removeTask(task) {
+  function removeTask(task, group) {
     return submitWrite(taskRemoveArgv(task), "Removing task…", {
-      taskId: task.id,
+      taskId: task.id, group: group || "",
       overlay: { taskId: task.id, hide: true }
     })
   }
@@ -1212,6 +1357,29 @@ QtObject {
       if (_overlay[i].operationId !== operationId) next.push(_overlay[i])
     if (next.length !== _overlay.length) _overlay = next
     return submitWrite(undoArgv({ operationId: operationId }), "Undoing…")
+  }
+
+  // Undo every write in a group. Writes of it still waiting in the queue are
+  // dropped instead, since they never reached Pravah; only a group with a
+  // write that ran (or is running) needs the undo command.
+  function undoGroup(group) {
+    if (!group || !canWrite) return false
+    var kept = []
+    for (var i = 0; i < _writeQueue.length; i++) {
+      if (_writeQueue[i].group === group) _dropOverlay(_writeQueue[i].id)
+      else kept.push(_writeQueue[i])
+    }
+    _writeQueue = kept
+    var next = []
+    for (var k = 0; k < _overlay.length; k++)
+      if (_overlay[k].group !== group) next.push(_overlay[k])
+    if (next.length !== _overlay.length) _overlay = next
+    // An undone group reports nothing more.
+    delete _groupStats[group]
+    _syncWriteState()
+    var reached = (_write && _write.group === group) || _landedGroups[group] === true
+    if (!reached) return true
+    return submitWrite(undoGroupArgv(group), "Undoing…")
   }
 
   // --------------------------------------------------------- argv builders ---
@@ -1288,6 +1456,7 @@ QtObject {
   function goalRemoveArgv(goal) { return [cli, "goals", "remove", goal.id, "--json", "--confirm"] }
 
   function undoArgv(operation) { return [cli, "operations", "undo", operation.operationId, "--json"] }
+  function undoGroupArgv(group) { return [cli, "operations", "undo", "--group", group, "--json"] }
 
   Component.onCompleted: {
     checkHealth()

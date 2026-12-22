@@ -9,15 +9,16 @@ capability in a native panel — no terminal needed for daily planning.
 
 - **Today** — tasks scheduled today, with overdue pinned at the top in red
   and a collapsible "Completed" section underneath.
-- **Inbox** — unscheduled tasks for quick triage.
+- **Inbox** — unscheduled tasks, with a one-task-at-a-time triage mode
+  (see [Planning](#planning)).
 - **Upcoming** — the next 14 days grouped by date, like `pravah upcoming`.
 - **Goals** — goals with linked-task progress bars, add / edit / remove.
 
 **Actions** (every change shows in the list at once; see [Writes](#writes)):
 
-- Quick capture with tokens: `Draft spec !p1 @work ~30m 9:30` sets priority,
-  tags, estimate, and time inline. `⋯` opens the full form (description,
-  date picker, time, priority, tags, estimate).
+- Quick capture with tokens: `Draft spec !p1 @work ~30m 9:30 fri` sets
+  priority, tags, estimate, time, and date inline. `⋯` opens the full form
+  (description, date picker, time, priority, tags, estimate).
 - Complete a task from its checkbox; click again to reopen.
 - Row menu (`⋯`): change date (mini calendar), move to Inbox, remove
   (with a confirm dialog; removal stays recoverable through Undo).
@@ -27,8 +28,9 @@ capability in a native panel — no terminal needed for daily planning.
 - Health dot in the header: `pravah doctor` / `auth status` run once at
   startup; a read-only credential disables actions with a clear message.
 
-The bar icon keeps a live badge of today's remaining tasks and turns red
-when anything is overdue. The last good list is kept visible when a refresh
+The header shows how the day is going ("6 of 9 done today") with a
+progress line under it. The bar icon keeps a live badge of today's remaining
+tasks and turns red when anything is overdue. The last good list is kept visible when a refresh
 fails.
 
 ## Writes
@@ -139,7 +141,8 @@ Writes always go over HTTP in both transports.
 - Left click opens or closes the panel; right click refreshes immediately.
 - `Today | Inbox | Upcoming | Goals` tabs across the top.
 - Type in the quick-add field and press Enter to capture; tokens
-  `!p1`, `@tag`, `~30m`, and `9:30` are parsed out of the title.
+  `!p1`, `@tag`, `~30m`, and `9:30` are parsed out of the title, and a date
+  at the end schedules it (see [Planning](#planning)).
 - Checkbox completes / reopens; ✎ edits; ⋯ opens the row menu.
 
 ## Keyboard
@@ -158,6 +161,8 @@ row under it. Press `?` in the panel, or its `?` button, for this list.
 | `t` `m` `w` | Schedule today / tomorrow / next Monday |
 | `i` | Move to Inbox |
 | `d` | Pick a date |
+| `O` | Move every overdue task to today |
+| `T` | Triage the Inbox |
 | `x`, `Delete` | Remove (asks first) |
 | `u` | Undo the last change |
 | `n` | Focus quick-add (new goal on the Goals tab) |
@@ -170,6 +175,41 @@ After a task is completed, rescheduled, or removed, the cursor stays in place,
 so the next task moves up under it. Opening the panel with a click shows no
 cursor until the first move key or pointer move; opening it with the shortcut
 shows it at once.
+
+## Planning
+
+**Triage the Inbox.** `T`, or the Inbox tab's "Triage one by one" button,
+shows one Inbox task at a time with a counter ("12 of 111"). Each key decides
+it:
+
+| Key | Decision |
+| --- | --- |
+| `t` `m` `w` | Today / tomorrow / next Monday, then the next task |
+| `d` | Pick a date, then the next task |
+| `1` `2` `3`, `0` | Set priority P1–P3, or clear it (stays on the task) |
+| `g` | Link a goal (stays on the task) |
+| `x`, `Delete` | Remove, then the next task |
+| `s` | Skip |
+| `u` | Undo the last decision |
+| `Esc` | Finish |
+
+Priority and goal leave the task on the card, so one task can get a priority
+and a date. Removing here doesn't ask first, because `u` brings it back.
+Finishing, or reaching the end, shows what the run did ("3 scheduled · 1
+prioritized · 2 skipped"); the panel's Undo then takes back the last
+decision.
+
+**Move overdue to today.** `O`, or "Move all to today" on the Overdue header,
+reschedules every overdue task in one operation group. A single Undo puts them
+all back on their old dates.
+
+**Dates in quick-add.** A date word at the end of the text schedules the task:
+`today`, `tomorrow` (`tmr`, `tmrw`), a weekday (`fri`, `friday`; the next one,
+so `mon` on a Monday is a week out), `+3d`, `+2w`, `next week` (next Monday),
+or `2026-12-31`. Only the end counts: `Prepare monday standup` stays a title,
+`Standup notes monday 9:30` is scheduled for Monday at 9:30. Chips under the
+field show what was understood before you press Enter. A typed date wins over
+the tab, so `Call bank fri` captured on the Inbox lands on Friday.
 
 ## Keybindings and scripting
 
@@ -235,18 +275,22 @@ It needs `quickshell` and a Wayland/X11 display. Machines without the
 Omarchy shell kit skip with exit 0.
 
 The suite covers envelope parsing, task/goal/operation normalization,
-today/overdue/upcoming/inbox horizons, quick-add tokens, argv builders,
+today/overdue/upcoming/inbox horizons, quick-add tokens and dates, argv
+builders (including operation groups and group undo),
 filters, health, the watch snapshot (including skipping heartbeat rewrites
 with unchanged content), the write queue (which commands preview, queue
 order, cancelling toggles, optimistic changes, and rollback on failure), and
-the panel's key map and cursor rules in `PravahKeys.js`.
+the panel's key map, cursor and triage rules in `PravahKeys.js`. A layout
+pass renders the editors and the triage card against the installed shell kit
+and drives a short triage run.
 
 ## Notes
 
 - The widget only ever runs the v2 CLI contract (`tasks list/add/edit/
   complete/reopen/schedule/unschedule/remove`, `goals …`,
   `operations list/undo`, `doctor`, `auth status`). Every write carries an
-  `--idempotency-key`; edits and removals preview with `--dry-run` under
+  `--idempotency-key` and, for triage decisions and bulk moves, an
+  `--operation-group-id` that `operations undo --group` reverses; edits and removals preview with `--dry-run` under
   the same key before applying. Each new submission mints a fresh key, so
   a manual retry after an ambiguous result is not deduplicated.
 - `auth login` / `auth logout` are intentionally not in the panel —

@@ -37,7 +37,13 @@ BarWidget {
   property bool overdueExpanded: false
   property bool completedExpanded: false
   property var confirmAction: null
+  // What `u` undoes: one operation, or a whole operation group (Move all
+  // overdue to today, the last triage decision). At most one is set.
   property string lastOperationId: ""
+  property string lastUndoGroup: ""
+  // The group of a running "move all overdue to today", whose toast waits
+  // until every write of it has run.
+  property string moveGroup: ""
 
   // The cursor. `cursorKey` names the row ("task:<id>", "goal:<id>",
   // "hdr:overdue", "hdr:completed") and `cursorIndex` where it sat, so the
@@ -68,9 +74,11 @@ BarWidget {
     editor.close()
     goalEditor.close()
     schedulePicker.targetTask = null
+    schedulePicker.forTriage = false
     schedulePicker.close()
     confirmOverlay.opened = false
     confirmAction = null
+    triage.close()
   }
 
   PravahData { id: store; transport: root.transport }
@@ -288,15 +296,19 @@ BarWidget {
     keyCatcher.forceActiveFocus()
   }
 
-  readonly property bool overlayOpen: editor.visible || goalEditor.visible || schedulePicker.visible
+  // Dialogs sit above the triage card (the date picker opens from it).
+  readonly property bool dialogOpen: editor.visible || goalEditor.visible || schedulePicker.visible
     || confirmOverlay.opened || helpOpen
+  readonly property bool overlayOpen: dialogOpen || triage.visible
 
   // An overlay that closes leaves the keyboard with nothing; hand it back to
-  // the list.
+  // the triage card if that is still open, otherwise to the list.
   function restoreFocus() {
     if (!panelOpen) return
     Qt.callLater(function() {
-      if (root.panelOpen && !root.overlayOpen) keyCatcher.forceActiveFocus()
+      if (!root.panelOpen || root.dialogOpen) return
+      if (triage.visible) triage.takeFocus()
+      else keyCatcher.forceActiveFocus()
     })
   }
 
@@ -406,9 +418,11 @@ BarWidget {
       if (task && actable(task)) openSchedulePicker(task)
       return
     case "undo":
-      if (lastOperationId === "") toast.show("Nothing to undo", false)
+      if (lastOperationId === "" && lastUndoGroup === "") toast.show("Nothing to undo", false)
       else undoLast()
       return
+    case "triage": openTriage(); return
+    case "moveOverdue": moveOverdueToToday(); return
     case "search":
       if (isTaskTab) searchInput.forceActiveFocus()
       return
@@ -466,9 +480,42 @@ BarWidget {
     confirmOverlay.opened = true
   }
 
+  function setUndo(operationId, group) {
+    lastOperationId = operationId || ""
+    lastUndoGroup = lastOperationId === "" ? (group || "") : ""
+  }
+
   function undoLast() {
+    if (lastUndoGroup !== "") {
+      if (store.undoGroup(lastUndoGroup)) setUndo("", "")
+      return
+    }
     if (lastOperationId === "") return
-    if (store.undoOperation(lastOperationId)) lastOperationId = ""
+    if (store.undoOperation(lastOperationId)) setUndo("", "")
+  }
+
+  // Every overdue task the list shows onto today, as one change: one toast,
+  // and one `u` puts them all back.
+  function moveOverdueToToday() {
+    if (!store.canWrite || moveGroup !== "") return
+    var tasks = []
+    for (var i = 0; i < fOverdue.length; i++) if (actable(fOverdue[i])) tasks.push(fOverdue[i])
+    if (tasks.length === 0) { toast.show("Nothing overdue", false); return }
+    var group = ""
+    advanceAfter(function() { group = store.scheduleTasks(tasks, store.today) })
+    if (group !== "") moveGroup = group
+  }
+
+  // Triage the Inbox as the list shows it, so a search or a tag filter
+  // narrows what gets triaged.
+  function openTriage() {
+    if (!store.canWrite) return
+    if (activeTab !== "inbox") activeTab = "inbox"
+    var tasks = []
+    for (var i = 0; i < fInbox.length; i++) if (actable(fInbox[i])) tasks.push(fInbox[i])
+    if (tasks.length === 0) { toast.show("Inbox is empty — nothing to triage", false); return }
+    helpOpen = false
+    triage.openWith(tasks)
   }
 
   function messageFor(envelope) {
@@ -489,13 +536,29 @@ BarWidget {
     return "Done"
   }
 
+  // What quick-add will make of the text so far, for the chips under it.
+  readonly property var quickParsed: store.parseQuickAdd(quickInput.text)
+  readonly property var quickChips: {
+    var p = quickParsed
+    if (!p) return []
+    var out = []
+    if (p.deadline) out.push({ text: store.dayLabel(p.deadline), tone: "accent" })
+    if (p.time) out.push({ text: p.time, tone: "muted" })
+    if (p.priority) out.push({ text: p.priority.toUpperCase(), tone: p.priority === "p1" ? "urgent" : (p.priority === "p2" ? "accent" : "muted") })
+    for (var i = 0; i < p.tags.length; i++) out.push({ text: "@" + p.tags[i], tone: "muted" })
+    if (p.estimatedMinutes > 0) out.push({ text: "~" + (p.estimatedMinutes >= 60 && p.estimatedMinutes % 60 === 0 ? (p.estimatedMinutes / 60) + "h" : p.estimatedMinutes + "m"), tone: "muted" })
+    return out
+  }
+
   function quickAdd() {
     var parsed = store.parseQuickAdd(quickInput.text)
     if (!parsed || parsed.title.trim() === "") return
+    // A typed date wins over the tab's default, so "Call bank fri" from the
+    // Inbox capture lands on Friday.
     var fields = {
       title: parsed.title,
       description: "",
-      deadline: activeTab === "today" ? store.today : "",
+      deadline: parsed.deadline !== "" ? parsed.deadline : (activeTab === "today" ? store.today : ""),
       time: parsed.time,
       priority: parsed.priority,
       tags: parsed.tags,
@@ -516,11 +579,17 @@ BarWidget {
     if (!store.initialized) return store.syncing ? "Syncing…" : "Loading today…"
     if (store.syncing) return "Syncing…"
     var parts = []
+    if (dayTotal > 0) parts.push(dayDone + " of " + dayTotal + " done today")
+    else parts.push("Nothing planned today")
     if (store.overdueTasks.length > 0) parts.push(store.overdueTasks.length + " overdue")
-    parts.push(store.todayTasks.length + (store.todayTasks.length === 1 ? " task today" : " tasks today"))
-    if (store.inboxTasks.length > 0) parts.push(store.inboxTasks.length + " in inbox")
+    // The Inbox count is on its tab; the line is about the day.
     return parts.join(" · ")
   }
+
+  // Today's progress: what was completed today against that plus what is
+  // still open for today.
+  readonly property int dayDone: store.completedToday.length
+  readonly property int dayTotal: store.completedToday.length + store.todayTasks.length
 
   function tooltipText() {
     if (!store.healthChecked) return "Checking Pravah…"
@@ -590,7 +659,8 @@ BarWidget {
       contentCol.implicitHeight + Style.space(16),
       editor.visible ? editor.implicitHeight : 0,
       goalEditor.visible ? goalEditor.implicitHeight : 0,
-      root.helpOpen ? keyHelp.implicitHeight : 0
+      root.helpOpen ? keyHelp.implicitHeight : 0,
+      triage.visible ? triage.implicitHeight : 0
     ), Style.space(640))
     function close() { root.panelOpen = false }
 
@@ -690,7 +760,22 @@ BarWidget {
         }
       }
 
-      Rectangle { width: parent.width; height: 1; color: root.faint }
+      // The separator doubles as today's progress.
+      Rectangle {
+        width: parent.width
+        height: 2
+        radius: 1
+        color: root.faint
+
+        Rectangle {
+          width: root.dayTotal > 0 ? parent.width * root.dayDone / root.dayTotal : 0
+          height: parent.height
+          radius: 1
+          color: root.accent
+
+          Behavior on width { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+        }
+      }
 
       // --- tabs
       PravahTabs {
@@ -803,7 +888,7 @@ BarWidget {
           Layout.fillWidth: true
           placeholderText: root.activeTab === "today"
             ? "Add a task for today — try: Draft spec !p1 @work ~30m"
-            : (root.activeTab === "inbox" ? "Capture to Inbox…" : "Add a task…")
+            : (root.activeTab === "inbox" ? "Capture to Inbox… (end with fri, tomorrow, +3d to schedule)" : "Add a task… (end with a date: fri, +3d)")
           enabled: store.canWrite
           selectByMouse: true
           onAccepted: root.quickAdd()
@@ -826,6 +911,41 @@ BarWidget {
           enabled: store.canWrite
           focusable: false
           onClicked: root.openEditor(null)
+        }
+      }
+
+      // What quick-add parsed, before Enter commits it.
+      Flow {
+        id: quickChipRow
+
+        width: parent.width
+        spacing: Style.space(4)
+        visible: root.isTaskTab && root.quickChips.length > 0
+
+        Repeater {
+          model: root.quickChips
+
+          delegate: Rectangle {
+            required property var modelData
+
+            readonly property color tone: modelData.tone === "urgent" ? root.urgent : (modelData.tone === "accent" ? root.accent : root.muted)
+
+            width: chipText.implicitWidth + Style.space(12)
+            height: chipText.implicitHeight + Style.space(4)
+            radius: Style.space(4)
+            color: Qt.rgba(tone.r, tone.g, tone.b, 0.16)
+
+            PlainText {
+              id: chipText
+
+              anchors.centerIn: parent
+              text: modelData.text
+              color: parent.tone
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+          }
         }
       }
 
@@ -913,13 +1033,39 @@ BarWidget {
       accent: root.accent
       today: store.today
       property var targetTask: null
+      // Opened from the triage card, which schedules and moves on itself.
+      property bool forTriage: false
 
       onPicked: function(date) {
-        if (targetTask && date !== "") store.scheduleTask(targetTask, date)
+        var fromTriage = forTriage
+        if (!fromTriage && targetTask && date !== "") store.scheduleTask(targetTask, date)
         targetTask = null
+        forTriage = false
         schedulePicker.close()
+        if (fromTriage) triage.applyDate(date)
       }
-      onCanceled: { targetTask = null; schedulePicker.close() }
+      onCanceled: { targetTask = null; forTriage = false; schedulePicker.close() }
+      onVisibleChanged: if (!visible) root.restoreFocus()
+    }
+
+    PravahTriage {
+      id: triage
+
+      anchors.fill: parent
+      z: 33
+      store: store
+      fg: root.fg
+      accent: root.accent
+      urgent: root.urgent
+
+      onDateRequested: function(task) {
+        schedulePicker.targetTask = null
+        schedulePicker.forTriage = true
+        schedulePicker.openFor(task.deadline)
+      }
+      // The panel's `u` takes over from the card's: it undoes the last
+      // triage decision.
+      onFinished: function(lastGroup) { if (lastGroup !== "") root.setUndo("", lastGroup) }
       onVisibleChanged: if (!visible) root.restoreFocus()
     }
 
@@ -1069,6 +1215,19 @@ BarWidget {
             root.pointerAt("hdr:overdue", p.x, p.y)
           }
         }
+
+        Button {
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(2)
+          anchors.verticalCenter: parent.verticalCenter
+          text: "Move all to today"
+          tooltipText: "Reschedule every overdue task for today (O) — one Undo puts them back"
+          fontSize: Style.font.caption
+          verticalPadding: Style.space(1)
+          focusable: false
+          enabled: store.canWrite && root.moveGroup === ""
+          onClicked: root.moveOverdueToToday()
+        }
       }
 
       Repeater { model: root.overdueExpanded ? root.fOverdue : []; delegate: taskDelegate }
@@ -1169,6 +1328,38 @@ BarWidget {
     Column {
       width: tabLoader.width
       spacing: Style.space(4)
+
+      Item {
+        visible: root.fInbox.length > 0
+        width: parent.width
+        height: triageButton.implicitHeight
+
+        PlainText {
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(5)
+          anchors.verticalCenter: parent.verticalCenter
+          text: root.fInbox.length === 1 ? "1 task waiting" : root.fInbox.length + " tasks waiting"
+          color: root.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        Button {
+          id: triageButton
+
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(2)
+          anchors.verticalCenter: parent.verticalCenter
+          text: "Triage one by one"
+          tooltipText: "Decide each Inbox task with one key (T)"
+          fontSize: Style.font.caption
+          verticalPadding: Style.space(1)
+          focusable: false
+          enabled: store.canWrite
+          onClicked: root.openTriage()
+        }
+      }
 
       Repeater { model: root.fInbox; delegate: taskDelegate }
 
@@ -1295,15 +1486,28 @@ BarWidget {
   Connections {
     target: store
 
-    function onWriteSucceeded(envelope) {
+    function onWriteSucceeded(envelope, group) {
+      // A grouped write reports once, when its whole group has run.
+      if (group !== "") return
       var op = envelope && envelope.data ? envelope.data.operation : null
-      lastOperationId = op && op.undoAvailable === true ? String(op.operationId) : ""
+      setUndo(op && op.undoAvailable === true ? String(op.operationId) : "", "")
       toast.show(messageFor(envelope), lastOperationId !== "")
     }
 
-    function onWriteFailed(message) {
-      lastOperationId = ""
+    function onWriteFailed(message, group) {
+      if (triage.visible) { triage.showError(message); return }
+      setUndo("", "")
       toast.showError(message)
+    }
+
+    function onGroupSettled(group, succeeded, failed) {
+      if (group !== moveGroup) return
+      moveGroup = ""
+      setUndo("", succeeded > 0 ? group : "")
+      var text = failed === 0
+        ? (succeeded === 1 ? "Moved 1 task to today" : "Moved " + succeeded + " tasks to today")
+        : "Moved " + succeeded + " of " + (succeeded + failed) + " to today"
+      toast.show(text, succeeded > 0)
     }
   }
 

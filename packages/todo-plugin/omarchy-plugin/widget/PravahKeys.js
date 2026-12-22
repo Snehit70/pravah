@@ -46,6 +46,8 @@ function actionFor(key, text, modifiers, mirrored) {
   case "c": return "completed"
   case "r": return "refresh"
   case "?": return "help"
+  case "T": return "triage"
+  case "O": return "moveOverdue"
   case "1": return "tab1"
   case "2": return "tab2"
   case "3": return "tab3"
@@ -131,4 +133,59 @@ function nextWeek(isoDay) {
   var mm = d.getMonth() + 1
   var dd = d.getDate()
   return d.getFullYear() + "-" + (mm < 10 ? "0" : "") + mm + "-" + (dd < 10 ? "0" : "") + dd
+}
+
+// The action for a key press on the triage card, or "". One key per
+// decision: t/m/w and d schedule, x removes and s skips (each moves on);
+// 1/2/3 set the priority, 0 clears it, and g links a goal (those stay on the
+// card, so a task can take a priority and a date).
+function triageActionFor(key, text, modifiers) {
+  if (modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return ""
+  if (key === Qt.Key_Escape) return "quit"
+  if (key === Qt.Key_Delete) return "remove"
+  switch (text) {
+  case "t": return "today"
+  case "m": return "tomorrow"
+  case "w": return "nextWeek"
+  case "d": return "pickDate"
+  case "1": return "p1"
+  case "2": return "p2"
+  case "3": return "p3"
+  case "0": return "p0"
+  case "g": return "goal"
+  case "x": return "remove"
+  case "s": return "skip"
+  case "u": return "undo"
+  }
+  return ""
+}
+
+// What a triage run did, from its decision history: [{ kind, taskId }]
+// where kind is "schedule", "remove", "skip", "priority" or "link". A task
+// given a priority twice counts once.
+function triageSummary(history) {
+  var out = { scheduled: 0, removed: 0, skipped: 0, prioritized: 0, linked: 0 }
+  var seenPriority = {}
+  var seenLink = {}
+  for (var i = 0; history && i < history.length; i++) {
+    var h = history[i]
+    if (h.kind === "schedule") out.scheduled += 1
+    else if (h.kind === "remove") out.removed += 1
+    else if (h.kind === "skip") out.skipped += 1
+    else if (h.kind === "priority" && !seenPriority[h.taskId]) { seenPriority[h.taskId] = true; out.prioritized += 1 }
+    else if (h.kind === "link" && !seenLink[h.taskId]) { seenLink[h.taskId] = true; out.linked += 1 }
+  }
+  return out
+}
+
+// The summary as one line: "3 scheduled · 1 removed · 2 skipped", leaving
+// out what did not happen, or "No changes".
+function summaryText(s) {
+  var parts = []
+  if (s.scheduled > 0) parts.push(s.scheduled + " scheduled")
+  if (s.prioritized > 0) parts.push(s.prioritized + " prioritized")
+  if (s.linked > 0) parts.push(s.linked + " linked")
+  if (s.removed > 0) parts.push(s.removed + " removed")
+  if (s.skipped > 0) parts.push(s.skipped + " skipped")
+  return parts.length > 0 ? parts.join(" · ") : "No changes"
 }
