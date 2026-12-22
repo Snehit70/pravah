@@ -5,11 +5,18 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "PravahKeys.js" as KeyMap
 
 // Pravah for Omarchy — a full front-end for the Pravah CLI living in the
 // bar. Tabs mirror the CLI's views (Today, Inbox, Upcoming, Goals);
 // every mutation goes through PravahData's write queue, shows at once, and
 // offers Undo from the operation receipt.
+//
+// The panel runs from the keyboard: the list holds the keyboard when the
+// panel opens, one cursor moves with j/k or the pointer, and single keys act
+// on the row under it (PravahKeys.js has the map, `?` shows it). The
+// `capture` IPC opens straight into quick-add for adding a task from
+// anywhere.
 BarWidget {
   id: root
   moduleName: "raja.pravah-todo"
@@ -32,8 +39,31 @@ BarWidget {
   property var confirmAction: null
   property string lastOperationId: ""
 
+  // The cursor. `cursorKey` names the row ("task:<id>", "goal:<id>",
+  // "hdr:overdue", "hdr:completed") and `cursorIndex` where it sat, so the
+  // row that takes its place gets the cursor when it leaves the list.
+  property string cursorKey: ""
+  property int cursorIndex: 0
+  // Hidden until the first move key or pointer move, so opening the panel
+  // with a click shows no stray highlight.
+  property bool cursorShown: false
+  // A pointer-led move never scrolls the list; a keyboard-led one does.
+  property bool cursorFromPointer: false
+  property var lastPointer: null
+  // Open goal cards by id. The card cannot hold this itself, because the
+  // Repeater rebuilds every card when the data changes.
+  property var expandedGoals: ({})
+  // Set by the capture shortcut: Esc in quick-add then closes the panel
+  // rather than stepping back to the list.
+  property bool captureMode: false
+  property bool helpOpen: false
+
   onPanelOpenChanged: {
     if (panelOpen) return
+    captureMode = false
+    helpOpen = false
+    cursorShown = false
+    lastPointer = null
     toast.dismiss()
     editor.close()
     goalEditor.close()
@@ -49,17 +79,19 @@ BarWidget {
   IpcHandler {
     target: "raja.pravah-todo"
 
-    function open(): void {
-      root.panelOpen = true
-      store.refresh(true)
-    }
+    function open(): void { root.openPanel(true) }
 
     function close(): void { root.panelOpen = false }
 
     function toggle(): void {
       if (root.panelOpen) root.panelOpen = false
-      else open()
+      else root.openPanel(true)
     }
+
+    // Opens the panel on the Inbox with quick-add focused, for adding a task
+    // from anywhere. Enter adds and keeps the field for the next one; Esc
+    // closes.
+    function capture(): void { root.openCapture() }
 
     function refresh(): string {
       store.refresh(true)
@@ -112,10 +144,291 @@ BarWidget {
     return out
   }
 
+  // Linked tasks per goal id, built in one pass and only while the Goals tab
+  // shows them.
+  readonly property var goalTasks: {
+    var out = {}
+    if (activeTab !== "goals") return out
+    var all = store.allTasks || []
+    for (var i = 0; i < all.length; i++) {
+      var t = all[i]
+      if (!t || !t.goal || !t.goal.id || t.status === "cancelled") continue
+      if (!out[t.goal.id]) out[t.goal.id] = []
+      out[t.goal.id].push(t)
+    }
+    for (var id in out) out[id].sort(store.byDue)
+    return out
+  }
+
   readonly property var tagOptions: {
     var out = [{ value: "", label: "Tag…" }]
     for (var i = 0; i < store.allTags.length; i++) out.push({ value: store.allTags[i], label: "@" + store.allTags[i] })
     return out
+  }
+
+  // ------------------------------------------------------------ cursor ---
+  readonly property var navItems: KeyMap.navItems(activeTab, {
+    overdue: fOverdue,
+    overdueExpanded: overdueExpanded,
+    today: fToday,
+    completed: fCompletedToday,
+    completedExpanded: completedExpanded,
+    showCompleted: showCompleted,
+    inbox: fInbox,
+    upcomingGroups: visibleUpcomingGroups,
+    goals: store.goals,
+    goalTasks: goalTasks,
+    expandedGoals: expandedGoals
+  })
+  readonly property var navKeys: navItems.map(function(item) { return item.key })
+  readonly property string currentKey: cursorShown ? cursorKey : ""
+
+  onNavKeysChanged: syncCursor()
+  onActiveTabChanged: resetCursor()
+  onSearchTextChanged: resetCursor()
+  onPriorityFilterChanged: resetCursor()
+  onTagFilterChanged: resetCursor()
+
+  // Keep the cursor on its row, or on the row that took its place.
+  function syncCursor() {
+    var at = KeyMap.resolveCursor(navKeys, cursorKey, cursorIndex)
+    if (cursorKey !== at.key) cursorKey = at.key
+    if (at.index !== -1 && cursorIndex !== at.index) cursorIndex = at.index
+  }
+
+  function resetCursor() {
+    // The new first row must scroll into view even if the pointer moved last.
+    cursorFromPointer = false
+    cursorKey = ""
+    cursorIndex = 0
+    syncCursor()
+  }
+
+  function cursorItem() {
+    var i = navKeys.indexOf(cursorKey)
+    return i === -1 ? null : navItems[i]
+  }
+
+  function moveCursor(index) {
+    var i = KeyMap.step(navKeys.length, index, 0)
+    if (i === -1) return
+    cursorIndex = i
+    cursorKey = navKeys[i]
+    cursorShown = true
+  }
+
+  // Rows report pointer moves in scene coordinates. A row that slides under
+  // a still pointer (a list change, a keyboard scroll) reports the same spot,
+  // so only a real move takes the cursor. Small jitter accumulates against
+  // the last accepted spot, like Omarchy's PointerMoveGate.
+  function pointerAt(key, x, y) {
+    var last = lastPointer
+    if (last && Math.abs(x - last.x) <= 1 && Math.abs(y - last.y) <= 1) return
+    lastPointer = { x: x, y: y }
+    if (!last) return
+    var i = navKeys.indexOf(key)
+    if (i === -1) return
+    cursorFromPointer = true
+    cursorKey = key
+    cursorIndex = i
+    cursorShown = true
+  }
+
+  property Item revealTarget: null
+
+  // Scroll a row the keyboard moved to into view, once the list has laid out.
+  function reveal(item) {
+    if (cursorFromPointer || !item) return
+    revealTarget = item
+    revealTimer.restart()
+  }
+
+  function scrollTo(item) {
+    var flick = scrollViewport.contentItem
+    if (!item || !tabLoader.item || !flick || flick.contentY === undefined) return
+    var top = item.mapToItem(tabLoader.item, 0, 0).y
+    var bottom = top + item.height
+    var pad = Style.space(4)
+    var view = scrollViewport.height
+    var maxY = Math.max(0, scrollViewport.contentHeight - view)
+    // An item taller than the view (an expanded goal) lines up by its top,
+    // so its header stays in sight.
+    if (top - pad < flick.contentY || item.height + pad * 2 > view) flick.contentY = Math.min(maxY, Math.max(0, top - pad))
+    else if (bottom + pad > flick.contentY + view) flick.contentY = Math.min(maxY, bottom + pad - view)
+  }
+
+  Timer {
+    id: revealTimer
+    interval: 16
+    onTriggered: root.scrollTo(root.revealTarget)
+  }
+
+  // ------------------------------------------------------------- focus ---
+  // `fromKeyboard` (the shortcut) shows the cursor at once; a click leaves it
+  // hidden until the first move key or pointer move.
+  function openPanel(fromKeyboard) {
+    captureMode = false
+    cursorShown = fromKeyboard
+    resetCursor()
+    if (panelOpen) focusList(false)
+    else panelOpen = true
+    store.refresh(true)
+  }
+
+  function openCapture() {
+    captureMode = true
+    activeTab = "inbox"
+    if (panelOpen) Qt.callLater(focusQuick)
+    else panelOpen = true
+    store.refresh(true)
+  }
+
+  function focusList(showCursor) {
+    if (showCursor && navKeys.length > 0) cursorShown = true
+    keyCatcher.forceActiveFocus()
+  }
+
+  readonly property bool overlayOpen: editor.visible || goalEditor.visible || schedulePicker.visible
+    || confirmOverlay.opened || helpOpen
+
+  // An overlay that closes leaves the keyboard with nothing; hand it back to
+  // the list.
+  function restoreFocus() {
+    if (!panelOpen) return
+    Qt.callLater(function() {
+      if (root.panelOpen && !root.overlayOpen) keyCatcher.forceActiveFocus()
+    })
+  }
+
+  // ------------------------------------------------------------- keys -----
+  function handleKey(event) {
+    var action = KeyMap.actionFor(event.key, event.text, event.modifiers, Commons.I18n.rightToLeft)
+    if (action === "") return false
+    runAction(action)
+    return true
+  }
+
+  // Whether a task can take a write: Pravah has confirmed it and the
+  // credential can write.
+  function actable(task) {
+    return task && task.id && task.placeholder !== true && store.canWrite
+  }
+
+  // Run a write on the cursor's task, then keep the cursor at the same place
+  // in the list, so the row that slides into the gap is next.
+  function advanceAfter(write) {
+    cursorKey = ""
+    write()
+    syncCursor()
+  }
+
+  function scheduleCursor(date) {
+    var item = cursorItem()
+    if (!item || item.kind !== "task" || !actable(item.task) || date === "") return
+    if (item.task.deadline === date) return
+    advanceAfter(function() { store.scheduleTask(item.task, date) })
+  }
+
+  function expandItem(item) {
+    if (item.kind === "overdue") overdueExpanded = !overdueExpanded
+    else if (item.kind === "completed") completedExpanded = !completedExpanded
+    else if (item.kind === "goal") toggleGoal(item.goal.id)
+  }
+
+  function toggleGoal(id) {
+    var next = {}
+    for (var key in expandedGoals) if (key !== id) next[key] = true
+    if (expandedGoals[id] !== true) next[id] = true
+    expandedGoals = next
+  }
+
+  function stepTab(delta) {
+    var at = 0
+    for (var i = 0; i < tabList.length; i++) if (tabList[i].id === activeTab) at = i
+    activeTab = tabList[(at + delta + tabList.length) % tabList.length].id
+  }
+
+  function pageRows() { return Math.max(1, Math.floor(scrollViewport.height / Style.space(44))) }
+
+  function runAction(action) {
+    cursorFromPointer = false
+    // A hidden cursor only shows on the first row key, so a stray key never
+    // acts on a row the user cannot see.
+    if (KeyMap.needsCursor(action) && !cursorShown) {
+      if (navKeys.length > 0) {
+        cursorShown = true
+        syncCursor()
+      }
+      return
+    }
+    var item = cursorItem()
+    var task = item && item.kind === "task" ? item.task : null
+    switch (action) {
+    case "back":
+      if (searchInput.text !== "") searchInput.text = ""
+      else panelOpen = false
+      return
+    case "down": moveCursor(cursorIndex + 1); return
+    case "up": moveCursor(cursorIndex - 1); return
+    case "pageDown": moveCursor(cursorIndex + pageRows()); return
+    case "pageUp": moveCursor(cursorIndex - pageRows()); return
+    case "first": moveCursor(0); return
+    case "last": moveCursor(navKeys.length - 1); return
+    case "tabNext": stepTab(1); return
+    case "tabPrev": stepTab(-1); return
+    case "tab1": activeTab = tabList[0].id; return
+    case "tab2": activeTab = tabList[1].id; return
+    case "tab3": activeTab = tabList[2].id; return
+    case "tab4": activeTab = tabList[3].id; return
+    case "toggle":
+      if (task) { if (actable(task)) advanceAfter(function() { store.toggleTask(task) }) }
+      else if (item) expandItem(item)
+      return
+    case "activate":
+      if (task) { if (actable(task)) openEditor(task) }
+      else if (item) expandItem(item)
+      return
+    case "edit":
+      if (task && actable(task)) openEditor(task)
+      else if (item && item.kind === "goal" && store.canWrite) goalEditor.openFor(item.goal)
+      return
+    case "remove":
+      if (task && actable(task)) confirmRemoveTask(task)
+      else if (item && item.kind === "goal" && store.canWrite) confirmRemoveGoal(item.goal)
+      return
+    case "today": scheduleCursor(store.today); return
+    case "tomorrow": scheduleCursor(store.addDays(store.today, 1)); return
+    case "nextWeek": scheduleCursor(KeyMap.nextWeek(store.today)); return
+    case "inbox":
+      if (task && actable(task) && task.deadline !== "") advanceAfter(function() { store.unscheduleTask(task) })
+      return
+    case "pickDate":
+      if (task && actable(task)) openSchedulePicker(task)
+      return
+    case "undo":
+      if (lastOperationId === "") toast.show("Nothing to undo", false)
+      else undoLast()
+      return
+    case "search":
+      if (isTaskTab) searchInput.forceActiveFocus()
+      return
+    case "new":
+      if (!store.canWrite) return
+      if (isTaskTab) focusQuick()
+      else goalEditor.openFor(null)
+      return
+    case "overdue":
+      if (activeTab !== "today") { activeTab = "today"; overdueExpanded = true }
+      else overdueExpanded = !overdueExpanded
+      return
+    case "completed":
+      if (!showCompleted) return
+      if (activeTab !== "today") { activeTab = "today"; completedExpanded = true }
+      else completedExpanded = !completedExpanded
+      return
+    case "refresh": store.refresh(true); return
+    case "help": helpOpen = true; return
+    }
   }
 
   // -------------------------------------------------------- interactions ---
@@ -144,18 +457,6 @@ BarWidget {
     askConfirm("Remove goal “" + goal.text + "”? Its tasks stay, the goal goes away.", function() {
       store.submitWrite(store.goalRemoveArgv(goal), "Removing goal…")
     })
-  }
-
-  function tasksForGoal(goal, allTasks) {
-    var out = []
-    if (!goal) return out
-    var all = allTasks || []
-    for (var i = 0; i < all.length; i++) {
-      var t = all[i]
-      if (t && t.goal && t.goal.id === goal.id && t.status !== "cancelled") out.push(t)
-    }
-    out.sort(store.byDue)
-    return out
   }
 
   function askConfirm(message, onConfirm) {
@@ -269,10 +570,8 @@ BarWidget {
     }
     onPressed: function(button) {
       if (button === Qt.RightButton) { store.refresh(true); return }
-      panelOpen = !panelOpen
-      if (panelOpen) {
-        store.refresh(true)
-      }
+      if (panelOpen) panelOpen = false
+      else root.openPanel(false)
     }
   }
 
@@ -284,13 +583,14 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.panelOpen
-    focusTarget: quickInput
+    focusTarget: root.captureMode ? quickInput : keyCatcher
     contentWidth: fittedContentWidth(470)
     // An overlay can be taller than the list beneath it, especially when empty.
     contentHeight: fittedContentHeight(Math.max(
       contentCol.implicitHeight + Style.space(16),
       editor.visible ? editor.implicitHeight : 0,
-      goalEditor.visible ? goalEditor.implicitHeight : 0
+      goalEditor.visible ? goalEditor.implicitHeight : 0,
+      root.helpOpen ? keyHelp.implicitHeight : 0
     ), Style.space(640))
     function close() { root.panelOpen = false }
 
@@ -367,6 +667,13 @@ BarWidget {
         }
 
         Button {
+          text: "?"
+          tooltipText: "Keyboard shortcuts (?)"
+          focusable: false
+          onClicked: root.helpOpen = true
+        }
+
+        Button {
           iconText: "󰑐"
           iconSpinning: store.syncing
           tooltipText: "Refresh"
@@ -412,7 +719,11 @@ BarWidget {
           font.pixelSize: Style.font.bodySmall
           verticalPadding: Style.space(4)
           onTextChanged: root.searchText = text
-          Keys.onEscapePressed: { text = ""; root.focusQuick() }
+          // Enter or Down keeps the filter and goes back to the list; Esc
+          // clears it first.
+          onAccepted: root.focusList(true)
+          Keys.onDownPressed: root.focusList(true)
+          Keys.onEscapePressed: { text = ""; root.focusList(false) }
         }
 
         Repeater {
@@ -496,7 +807,10 @@ BarWidget {
           enabled: store.canWrite
           selectByMouse: true
           onAccepted: root.quickAdd()
-          Keys.onEscapePressed: root.panelOpen = false
+          Keys.onEscapePressed: {
+            if (root.captureMode) root.panelOpen = false
+            else root.focusList(false)
+          }
         }
 
         Button {
@@ -540,6 +854,14 @@ BarWidget {
       }
     }
 
+    // Holds the keyboard while the list is in charge. It sits outside the
+    // text fields, so typing in them never reaches the key map.
+    Item {
+      id: keyCatcher
+
+      Keys.onPressed: function(event) { if (root.handleKey(event)) event.accepted = true }
+    }
+
     // ------------------------------------------------------- overlays ---
     PravahEditor {
       id: editor
@@ -557,6 +879,7 @@ BarWidget {
         else store.addTask(fields, "")
       }
       onCanceled: editor.close()
+      onVisibleChanged: if (!visible) root.restoreFocus()
     }
 
     PravahGoalEditor {
@@ -578,6 +901,7 @@ BarWidget {
         else store.submitWrite(store.goalAddArgv(fields), "Creating goal…")
       }
       onCanceled: goalEditor.close()
+      onVisibleChanged: if (!visible) root.restoreFocus()
     }
 
     PravahDatePicker {
@@ -596,6 +920,7 @@ BarWidget {
         schedulePicker.close()
       }
       onCanceled: { targetTask = null; schedulePicker.close() }
+      onVisibleChanged: if (!visible) root.restoreFocus()
     }
 
     ConfirmDialog {
@@ -618,6 +943,19 @@ BarWidget {
         if (action && action.onConfirm) action.onConfirm()
       }
       onCanceled: { opened = false; root.confirmAction = null }
+      onOpenedChanged: if (!opened) root.restoreFocus()
+    }
+
+    PravahKeyHelp {
+      id: keyHelp
+
+      anchors.fill: parent
+      z: 38
+      fg: root.fg
+      accent: root.accent
+      visible: root.helpOpen
+      onCloseRequested: root.helpOpen = false
+      onVisibleChanged: if (!visible) root.restoreFocus()
     }
   }
 
@@ -626,9 +964,12 @@ BarWidget {
     id: taskDelegate
 
     PravahTaskRow {
+      id: taskRow
+
       required property var modelData
 
       task: modelData
+      hasCursor: modelData.id !== "" && root.currentKey === "task:" + modelData.id
       today: store.today
       pending: store.pendingTaskIds[modelData.id] === true
       canWrite: store.canWrite
@@ -643,6 +984,8 @@ BarWidget {
       onLinkRequested: root.openEditor(modelData)
       onUnlinkRequested: root.unlinkTask(modelData)
       onRemoveRequested: root.confirmRemoveTask(modelData)
+      onPointerMoved: function(x, y) { root.pointerAt("task:" + modelData.id, x, y) }
+      onCursorArrived: root.reveal(taskRow)
     }
   }
 
@@ -668,14 +1011,20 @@ BarWidget {
       spacing: Style.space(4)
 
       // Overdue stays collapsed until expanded — today's list stays calm.
-      Rectangle {
+      BorderSurface {
+        id: overdueHeader
+
+        readonly property bool hasCursor: root.currentKey === "hdr:overdue"
+
         visible: root.fOverdue.length > 0
         width: parent.width
         height: Style.space(24)
         radius: Style.space(6)
-        color: overdueHeaderMouse.containsMouse ? root.faint : "transparent"
+        color: hasCursor ? Style.hoverFillFor(root.fg, root.accent) : "transparent"
+        borderSpec: hasCursor ? Border.controlSpec("hover-cursor", root.fg, root.accent) : Border.none()
+        onHasCursorChanged: if (hasCursor) root.reveal(overdueHeader)
 
-        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
+        Behavior on color { ColorAnimation { duration: Style.duration(60) } }
 
         Row {
           anchors.fill: parent
@@ -715,6 +1064,10 @@ BarWidget {
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
           onClicked: root.overdueExpanded = !root.overdueExpanded
+          onPositionChanged: function(mouse) {
+            var p = mapToItem(null, mouse.x, mouse.y)
+            root.pointerAt("hdr:overdue", p.x, p.y)
+          }
         }
       }
 
@@ -731,14 +1084,20 @@ BarWidget {
 
       Repeater { model: root.fToday; delegate: taskDelegate }
 
-      Rectangle {
+      BorderSurface {
+        id: completedHeader
+
+        readonly property bool hasCursor: root.currentKey === "hdr:completed"
+
         visible: root.showCompleted && root.fCompletedToday.length > 0
         width: parent.width
         height: Style.space(24)
         radius: Style.space(6)
-        color: completedHeaderMouse.containsMouse ? root.faint : "transparent"
+        color: hasCursor ? Style.hoverFillFor(root.fg, root.accent) : "transparent"
+        borderSpec: hasCursor ? Border.controlSpec("hover-cursor", root.fg, root.accent) : Border.none()
+        onHasCursorChanged: if (hasCursor) root.reveal(completedHeader)
 
-        Behavior on color { ColorAnimation { duration: Style.duration(100) } }
+        Behavior on color { ColorAnimation { duration: Style.duration(60) } }
 
         Row {
           anchors.fill: parent
@@ -778,6 +1137,10 @@ BarWidget {
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
           onClicked: root.completedExpanded = !root.completedExpanded
+          onPositionChanged: function(mouse) {
+            var p = mapToItem(null, mouse.x, mouse.y)
+            root.pointerAt("hdr:completed", p.x, p.y)
+          }
         }
       }
 
@@ -885,7 +1248,9 @@ BarWidget {
           required property var modelData
 
           goal: modelData
-          tasks: root.tasksForGoal(modelData, store.allTasks)
+          tasks: root.goalTasks[modelData.id] || []
+          expanded: root.expandedGoals[modelData.id] === true
+          cursorKey: root.currentKey
           today: store.today
           canWrite: store.canWrite
           pendingTaskIds: store.pendingTaskIds
@@ -903,6 +1268,10 @@ BarWidget {
           onTaskLinkRequested: function(task) { root.openEditor(task) }
           onTaskUnlinkRequested: function(task) { root.unlinkTask(task) }
           onTaskRemoveRequested: function(task) { root.confirmRemoveTask(task) }
+          onExpandToggled: root.toggleGoal(modelData.id)
+          onPointerMoved: function(x, y) { root.pointerAt("goal:" + modelData.id, x, y) }
+          onTaskPointerMoved: function(task, x, y) { root.pointerAt("task:" + task.id, x, y) }
+          onRevealRequested: function(item) { root.reveal(item) }
         }
       }
 

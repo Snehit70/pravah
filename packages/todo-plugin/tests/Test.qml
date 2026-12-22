@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "PravahKeys.js" as KeyMap
 
 // Headless contract tests for PravahData.qml. Instantiates the real data
 // layer against fake-pravah and asserts horizons, argv, envelope parsing,
@@ -82,7 +83,85 @@ ShellRoot {
     return null
   }
 
+  // The panel's key map and cursor rules (PravahKeys.js).
+  function runKeyTests() {
+    var none = 0
+    eq("key j", KeyMap.actionFor(Qt.Key_J, "j", none, false), "down")
+    eq("key k", KeyMap.actionFor(Qt.Key_K, "k", none, false), "up")
+    eq("key down arrow", KeyMap.actionFor(Qt.Key_Down, "", none, false), "down")
+    eq("key up arrow", KeyMap.actionFor(Qt.Key_Up, "", none, false), "up")
+    eq("key g", KeyMap.actionFor(Qt.Key_G, "g", none, false), "first")
+    eq("key G", KeyMap.actionFor(Qt.Key_G, "G", Qt.ShiftModifier, false), "last")
+    eq("key esc", KeyMap.actionFor(Qt.Key_Escape, "", none, false), "back")
+    eq("key space", KeyMap.actionFor(Qt.Key_Space, " ", none, false), "toggle")
+    eq("key enter", KeyMap.actionFor(Qt.Key_Return, "\r", none, false), "activate")
+    eq("key keypad enter", KeyMap.actionFor(Qt.Key_Enter, "\r", Qt.KeypadModifier, false), "activate")
+    eq("key e", KeyMap.actionFor(Qt.Key_E, "e", none, false), "edit")
+    eq("key x", KeyMap.actionFor(Qt.Key_X, "x", none, false), "remove")
+    eq("key delete", KeyMap.actionFor(Qt.Key_Delete, "", none, false), "remove")
+    eq("key t", KeyMap.actionFor(Qt.Key_T, "t", none, false), "today")
+    eq("key m", KeyMap.actionFor(Qt.Key_M, "m", none, false), "tomorrow")
+    eq("key w", KeyMap.actionFor(Qt.Key_W, "w", none, false), "nextWeek")
+    eq("key i", KeyMap.actionFor(Qt.Key_I, "i", none, false), "inbox")
+    eq("key d", KeyMap.actionFor(Qt.Key_D, "d", none, false), "pickDate")
+    eq("key u", KeyMap.actionFor(Qt.Key_U, "u", none, false), "undo")
+    eq("key slash", KeyMap.actionFor(Qt.Key_Slash, "/", none, false), "search")
+    eq("key question", KeyMap.actionFor(Qt.Key_Question, "?", Qt.ShiftModifier, false), "help")
+    eq("key n", KeyMap.actionFor(Qt.Key_N, "n", none, false), "new")
+    eq("key 3", KeyMap.actionFor(Qt.Key_3, "3", none, false), "tab3")
+    eq("key tab", KeyMap.actionFor(Qt.Key_Tab, "\t", none, false), "tabNext")
+    eq("key backtab", KeyMap.actionFor(Qt.Key_Backtab, "", Qt.ShiftModifier, false), "tabPrev")
+    eq("key l", KeyMap.actionFor(Qt.Key_L, "l", none, false), "tabNext")
+    eq("key h", KeyMap.actionFor(Qt.Key_H, "h", none, false), "tabPrev")
+    eq("key right mirrored", KeyMap.actionFor(Qt.Key_Right, "", none, true), "tabPrev")
+    eq("key ctrl chord free", KeyMap.actionFor(Qt.Key_J, "j", Qt.ControlModifier, false), "")
+    eq("key alt chord free", KeyMap.actionFor(Qt.Key_T, "t", Qt.AltModifier, false), "")
+    eq("key unbound", KeyMap.actionFor(Qt.Key_Z, "z", none, false), "")
+
+    ok("cursor key needs cursor", KeyMap.needsCursor("toggle"))
+    ok("undo needs no cursor", !KeyMap.needsCursor("undo"))
+    ok("help needs no cursor", !KeyMap.needsCursor("help"))
+
+    argvEq("resolve keeps row", KeyMap.resolveCursor(["a", "b", "c"], "c", 0), { key: "c", index: 2 })
+    argvEq("resolve takes the gap", KeyMap.resolveCursor(["a", "c"], "b", 1), { key: "c", index: 1 })
+    argvEq("resolve clamps end", KeyMap.resolveCursor(["a", "b"], "z", 5), { key: "b", index: 1 })
+    argvEq("resolve empty", KeyMap.resolveCursor([], "a", 0), { key: "", index: -1 })
+    eq("step clamps top", KeyMap.step(3, 0, -1), 0)
+    eq("step clamps bottom", KeyMap.step(3, 2, 5), 2)
+    eq("step empty", KeyMap.step(0, 0, 1), -1)
+
+    eq("next week from monday", KeyMap.nextWeek("2026-12-21"), "2026-12-28")
+    eq("next week from wednesday", KeyMap.nextWeek("2026-12-23"), "2026-12-28")
+    eq("next week from sunday", KeyMap.nextWeek("2026-12-27"), "2026-12-28")
+    eq("next week across year", KeyMap.nextWeek("2026-12-31"), "2027-01-04")
+    eq("next week malformed", KeyMap.nextWeek("soon"), "")
+
+    function keysOf(items) { return items.map(function(item) { return item.key }).join(",") }
+    var od = [{ id: "o1" }]
+    var td = [{ id: "a" }, { id: "", placeholder: true }, { id: "b" }]
+    var dn = [{ id: "d1" }]
+    eq("nav today collapsed", keysOf(KeyMap.navItems("today", {
+      overdue: od, today: td, completed: dn, showCompleted: true
+    })), "hdr:overdue,task:a,task:b,hdr:completed")
+    eq("nav today expanded", keysOf(KeyMap.navItems("today", {
+      overdue: od, overdueExpanded: true, today: td, completed: dn, completedExpanded: true, showCompleted: true
+    })), "hdr:overdue,task:o1,task:a,task:b,hdr:completed,task:d1")
+    eq("nav today hides completed", keysOf(KeyMap.navItems("today", {
+      overdue: [], today: td, completed: dn, completedExpanded: true, showCompleted: false
+    })), "task:a,task:b")
+    eq("nav upcoming groups", keysOf(KeyMap.navItems("upcoming", {
+      upcomingGroups: [{ tasks: [{ id: "u1" }] }, { tasks: [{ id: "u2" }, { id: "u3" }] }]
+    })), "task:u1,task:u2,task:u3")
+    eq("nav goals", keysOf(KeyMap.navItems("goals", {
+      goals: [{ id: "g1" }, { id: "g2" }],
+      goalTasks: { g1: [{ id: "x" }], g2: [{ id: "y" }] },
+      expandedGoals: { g2: true }
+    })), "goal:g1,goal:g2,task:y")
+    eq("nav inbox", keysOf(KeyMap.navItems("inbox", { inbox: [{ id: "i1" }] })), "task:i1")
+  }
+
   function runSyncTests() {
+    runKeyTests()
     ok("parseEnvelope object", store.parseEnvelope('{"ok":true,"data":{"n":1}}').ok === true)
     ok("parseEnvelope trash", store.parseEnvelope("not-json") === null)
     ok("parseEnvelope empty", store.parseEnvelope("") === null)

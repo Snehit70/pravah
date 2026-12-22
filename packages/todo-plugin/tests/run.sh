@@ -25,6 +25,7 @@ cleanup() { rm -rf "$WORKDIR"; }
 trap cleanup EXIT
 
 ln -s "$ROOT/omarchy-plugin/widget/PravahData.qml" "$WORKDIR/PravahData.qml"
+ln -s "$ROOT/omarchy-plugin/widget/PravahKeys.js" "$WORKDIR/PravahKeys.js"
 cp "$TESTS/Test.qml" "$WORKDIR/Test.qml"
 cp "$TESTS/fake-pravah" "$WORKDIR/pravah"
 chmod +x "$WORKDIR/pravah"
