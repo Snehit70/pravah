@@ -222,8 +222,9 @@ o.bind("SUPER + ALT + T", "Pravah: open tasks", { ipc = "raja.pravah-todo.toggle
 o.bind("SUPER + ALT + C", "Pravah: capture a task", { ipc = "raja.pravah-todo.capture" })
 ```
 
-`capture` opens the panel on the Inbox with quick-add focused: type, press
-Enter, type the next one, and `Esc` closes the panel.
+`capture` opens the panel on Today with quick-add focused: type, press Enter,
+type the next one, and `Esc` closes the panel. Set `captureTab` to `inbox` to
+capture without a date instead.
 
 Available methods: `open`, `close`, `toggle`, `capture`, `refresh`.
 
@@ -236,6 +237,8 @@ widget settings UI):
   `pravah watch` maintains). Set to `cli` to poll the HTTP API instead.
 - `pollIntervalSec` — refresh cadence, default 300 (min 10). Right click still refreshes immediately. Ignored in `watch` transport.
 - `defaultTab` — which tab opens on click, default `today`.
+- `captureTab` — where the capture shortcut adds tasks, `today` (default) or
+  `inbox`. Change it with `omarchy bar set raja.pravah-todo captureTab inbox`.
 - `showCompleted` — show the completed section on Today, default `On`.
 
 ### Watch transport
