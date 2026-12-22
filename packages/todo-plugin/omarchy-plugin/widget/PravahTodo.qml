@@ -23,6 +23,9 @@ BarWidget {
 
   // ----------------------------------------------------------- settings ---
   readonly property int pollSec: Math.max(10, Number(setting("pollIntervalSec", 300)) || 300)
+  // Where the capture shortcut lands: a task typed on Today is due today, one
+  // typed on the Inbox has no date.
+  readonly property string captureTab: String(setting("captureTab", "today")) === "inbox" ? "inbox" : "today"
   readonly property bool showCompleted: String(setting("showCompleted", "On")).toLowerCase() !== "off"
   // "watch" reads the snapshot `pravah watch` maintains instead of polling the
   // HTTP API. Writes stay on HTTP either way.
@@ -96,8 +99,8 @@ BarWidget {
       else root.openPanel(true)
     }
 
-    // Opens the panel on the Inbox with quick-add focused, for adding a task
-    // from anywhere. Enter adds and keeps the field for the next one; Esc
+    // Opens the panel on the capture tab (Today unless set to the Inbox) with
+    // quick-add focused, for adding a task from anywhere. Enter adds and keeps the field for the next one; Esc
     // closes.
     function capture(): void { root.openCapture() }
 
@@ -285,7 +288,7 @@ BarWidget {
 
   function openCapture() {
     captureMode = true
-    activeTab = "inbox"
+    activeTab = captureTab
     if (panelOpen) Qt.callLater(focusQuick)
     else panelOpen = true
     store.refresh(true)

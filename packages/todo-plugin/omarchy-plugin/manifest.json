@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "raja.pravah-todo",
   "name": "Pravah Todo",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "author": "Raja",
   "license": "MIT",
   "description": "A full front-end for the Pravah CLI: today, inbox, upcoming, and goals from the bar.",
@@ -19,6 +19,7 @@
     "defaults": {
       "pollIntervalSec": 300,
       "defaultTab": "today",
+      "captureTab": "today",
       "showCompleted": "On",
       "transport": "watch"
     },
@@ -44,6 +45,13 @@
         "type": "enum",
         "label": "Tab opened on click",
         "options": ["today", "inbox", "upcoming", "goals"],
+        "defaultValue": "today"
+      },
+      {
+        "key": "captureTab",
+        "type": "enum",
+        "label": "Tab the capture shortcut adds to",
+        "options": ["today", "inbox"],
         "defaultValue": "today"
       },
       {
