@@ -158,6 +158,41 @@ ShellRoot {
       expandedGoals: { g2: true }
     })), "goal:g1,goal:g2,task:y")
     eq("nav inbox", keysOf(KeyMap.navItems("inbox", { inbox: [{ id: "i1" }] })), "task:i1")
+
+    eq("key T triage", KeyMap.actionFor(Qt.Key_T, "T", Qt.ShiftModifier, false), "triage")
+    eq("key O move overdue", KeyMap.actionFor(Qt.Key_O, "O", Qt.ShiftModifier, false), "moveOverdue")
+    ok("triage needs no cursor", !KeyMap.needsCursor("triage"))
+    ok("move overdue needs no cursor", !KeyMap.needsCursor("moveOverdue"))
+
+    eq("triage t", KeyMap.triageActionFor(Qt.Key_T, "t", none), "today")
+    eq("triage m", KeyMap.triageActionFor(Qt.Key_M, "m", none), "tomorrow")
+    eq("triage w", KeyMap.triageActionFor(Qt.Key_W, "w", none), "nextWeek")
+    eq("triage d", KeyMap.triageActionFor(Qt.Key_D, "d", none), "pickDate")
+    eq("triage 1", KeyMap.triageActionFor(Qt.Key_1, "1", none), "p1")
+    eq("triage 3", KeyMap.triageActionFor(Qt.Key_3, "3", none), "p3")
+    eq("triage 0", KeyMap.triageActionFor(Qt.Key_0, "0", none), "p0")
+    eq("triage g", KeyMap.triageActionFor(Qt.Key_G, "g", none), "goal")
+    eq("triage x", KeyMap.triageActionFor(Qt.Key_X, "x", none), "remove")
+    eq("triage delete", KeyMap.triageActionFor(Qt.Key_Delete, "", none), "remove")
+    eq("triage s", KeyMap.triageActionFor(Qt.Key_S, "s", none), "skip")
+    eq("triage u", KeyMap.triageActionFor(Qt.Key_U, "u", none), "undo")
+    eq("triage esc", KeyMap.triageActionFor(Qt.Key_Escape, "", none), "quit")
+    eq("triage ctrl chord free", KeyMap.triageActionFor(Qt.Key_T, "t", Qt.ControlModifier), "")
+    eq("triage unbound", KeyMap.triageActionFor(Qt.Key_Z, "z", none), "")
+
+    var run = [
+      { kind: "schedule", taskId: "a" },
+      { kind: "priority", taskId: "b" },
+      { kind: "priority", taskId: "b" },
+      { kind: "link", taskId: "b" },
+      { kind: "schedule", taskId: "b" },
+      { kind: "remove", taskId: "c" },
+      { kind: "skip", taskId: "d" }
+    ]
+    argvEq("triage summary", KeyMap.triageSummary(run), { scheduled: 2, removed: 1, skipped: 1, prioritized: 1, linked: 1 })
+    eq("triage summary text", KeyMap.summaryText(KeyMap.triageSummary(run)),
+      "2 scheduled · 1 prioritized · 1 linked · 1 removed · 1 skipped")
+    eq("triage summary empty", KeyMap.summaryText(KeyMap.triageSummary([])), "No changes")
   }
 
   function runSyncTests() {
@@ -256,6 +291,43 @@ ShellRoot {
     var late = store.parseQuickAdd("Call 23:59")
     eq("qa 23:59", late.time, "23:59")
 
+    // Dates count only at the end of the text. 2026-12-21 is a Monday.
+    var mon = "2026-12-21"
+    var mid = store.parseQuickAdd("Prepare monday standup", mon)
+    eq("qa mid weekday stays title", mid.title, "Prepare monday standup")
+    eq("qa mid weekday no date", mid.deadline, "")
+    var withTime = store.parseQuickAdd("Standup notes monday 9:30", mon)
+    eq("qa weekday + time title", withTime.title, "Standup notes")
+    eq("qa same weekday is next week", withTime.deadline, "2026-12-28")
+    eq("qa weekday + time time", withTime.time, "09:30")
+    eq("qa fri", store.parseQuickAdd("Call bank fri", mon).deadline, "2026-12-25")
+    eq("qa fri title", store.parseQuickAdd("Call bank fri", mon).title, "Call bank")
+    eq("qa FRI any case", store.parseQuickAdd("Call bank FRI", mon).deadline, "2026-12-25")
+    eq("qa today", store.parseQuickAdd("Pay rent today", mon).deadline, mon)
+    eq("qa tomorrow", store.parseQuickAdd("Pay rent tomorrow", mon).deadline, "2026-12-22")
+    eq("qa tmr", store.parseQuickAdd("Pay rent tmr", mon).deadline, "2026-12-22")
+    eq("qa +3d", store.parseQuickAdd("Follow up +3d", mon).deadline, "2026-12-24")
+    eq("qa +2w across year", store.parseQuickAdd("Follow up +2w", mon).deadline, "2027-01-04")
+    var nextWeek = store.parseQuickAdd("Ship next week @work", mon)
+    eq("qa next week", nextWeek.deadline, "2026-12-28")
+    eq("qa next week title", nextWeek.title, "Ship")
+    eq("qa next week tag", nextWeek.tags.join(","), "work")
+    var bareNext = store.parseQuickAdd("Plan next", mon)
+    eq("qa bare next no date", bareNext.deadline, "")
+    eq("qa bare next title", bareNext.title, "Plan next")
+    var twoDates = store.parseQuickAdd("Call fri today", mon)
+    eq("qa last date wins", twoDates.deadline, mon)
+    eq("qa earlier date stays title", twoDates.title, "Call fri")
+    eq("qa iso date", store.parseQuickAdd("Renew 2026-12-31", mon).deadline, "2026-12-31")
+    var badIso = store.parseQuickAdd("Renew 2026-02-30", mon)
+    eq("qa invalid iso no date", badIso.deadline, "")
+    eq("qa invalid iso title", badIso.title, "Renew 2026-02-30")
+    var allMods = store.parseQuickAdd("Gym !p2 tomorrow @health ~1h", mon)
+    eq("qa date among modifiers", allMods.deadline, "2026-12-22")
+    eq("qa date among modifiers title", allMods.title, "Gym")
+    eq("qa date among modifiers pri", allMods.priority, "p2")
+    eq("qa no date words", store.parseQuickAdd("Draft spec", mon).deadline, "")
+
     var t = { title: "Draft spec", description: "Widget coverage", tags: ["work"], priority: "p1" }
     ok("filter search hit", store.passesFilters(t, "widget", [], "") === true)
     ok("filter search miss", store.passesFilters(t, "banana", [], "") === false)
@@ -316,6 +388,17 @@ ShellRoot {
     argvEq("goalEdit ignores title", goalRenameIgnored, [store.cli, "goals", "edit", "g1", "--json"])
     argvEq("goalRemove", store.goalRemoveArgv({ id: "g1" }), [store.cli, "goals", "remove", "g1", "--json", "--confirm"])
     argvEq("undo", store.undoArgv({ operationId: "op1" }), [store.cli, "operations", "undo", "op1", "--json"])
+    argvEq("undo group", store.undoGroupArgv("grp_1"), [store.cli, "operations", "undo", "--group", "grp_1", "--json"])
+    ok("no dry-run: undo group", store.needsDryRun(store.undoGroupArgv("grp_1")) === false)
+    ok("group id prefix", store.newGroupId("move").indexOf("grp_omarchy_move_") === 0)
+    ok("group ids differ", store.newGroupId("triage") !== store.newGroupId("triage"))
+    argvEq("withWriteFlags group", store.withWriteFlags(store.taskScheduleArgv(task, "2026-09-05"),
+      ["--operation-group-id", "grp_1", "--idempotency-key", "k1"]), [
+      store.cli, "tasks", "schedule", "t1", "--json", "--date", "2026-09-05",
+      "--operation-group-id", "grp_1", "--idempotency-key", "k1"
+    ])
+    ok("setPriority unchanged writes nothing", store.setPriority({ id: "t1", priority: "p1" }, "p1", "") === false)
+    eq("scheduleTasks nothing to move", store.scheduleTasks([{ id: "t1", deadline: "2026-09-05" }, { id: "", placeholder: true }], "2026-09-05"), "")
 
     // An unchanged goal editor must not submit a no-op write.
     var goalBefore = { id: "g1", text: "Ship", description: "why", deadline: "2026-09-11", priority: "p1" }

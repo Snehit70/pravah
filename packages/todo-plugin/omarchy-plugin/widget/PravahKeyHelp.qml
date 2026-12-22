@@ -32,7 +32,9 @@ Item {
     [
       ["t  m  w", "Today / tomorrow / next Monday"],
       ["i", "Move to Inbox"],
-      ["d", "Pick a date"]
+      ["d", "Pick a date"],
+      ["O", "Move all overdue to today"],
+      ["T", "Triage the Inbox"]
     ],
     [
       ["n", "New task (goal on Goals)"],
